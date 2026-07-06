@@ -116,7 +116,7 @@ export default function Signup() {
             <Input 
               id="email"
               type="email" 
-              placeholder="john@creativemark.com" 
+              placeholder="john@bracketdex.com" 
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               disabled={loading}
@@ -177,7 +177,7 @@ export default function Signup() {
       </Card>
       
       <div className="fixed bottom-8 text-[11px] text-muted-foreground font-medium tracking-widest uppercase">
-        © 2026 CreativeMark Hub · v2.0.4
+        © 2026 BracketDex Hub · v2.0.4
       </div>
     </div>
   );

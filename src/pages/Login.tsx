@@ -92,7 +92,7 @@ export default function Login() {
             <Input 
               id="email"
               type="email" 
-              placeholder="admin@creativemark.com" 
+              placeholder="admin@bracketdex.com" 
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               disabled={loading}
@@ -145,7 +145,7 @@ export default function Login() {
       </Card>
       
       <div className="fixed bottom-8 text-[11px] text-muted-foreground font-medium tracking-widest uppercase">
-        © 2026 CreativeMark Hub · v2.0.4
+        © 2026 BracketDex Hub · v2.0.4
       </div>
     </div>
   );

@@ -283,7 +283,7 @@ const Employees = () => {
     }
     const workType = log.work_type || log.workType || "work";
     const hours = log.hours ?? "";
-    const msg = `Hi, this is to confirm that ${emp.name} (${emp.displayRole || emp.role}) worked on "${workType}" at ${log.location || ""} on ${formatDateDDMMYYYY(new Date(log.date))} for ${hours} hours. — CreativeMark`;
+    const msg = `Hi, this is to confirm that ${emp.name} (${emp.displayRole || emp.role}) worked on "${workType}" at ${log.location || ""} on ${formatDateDDMMYYYY(new Date(log.date))} for ${hours} hours. — BracketDex`;
     const url = waLink(phone, msg);
     // window.open can be blocked inside Capacitor/WebView; anchor-click falls
     // back to native intent handling and also survives popup blockers on web.

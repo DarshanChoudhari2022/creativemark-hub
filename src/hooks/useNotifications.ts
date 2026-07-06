@@ -209,7 +209,7 @@ export const useNotifications = () => {
           });
           
           if ("Notification" in window && Notification.permission === "granted") {
-            new Notification("CreativeMark CRM", {
+            new Notification("BracketDex CRM", {
               body: newNotif.title + ": " + newNotif.message,
             });
           }

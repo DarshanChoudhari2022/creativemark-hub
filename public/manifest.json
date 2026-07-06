@@ -1,7 +1,7 @@
 {
-  "name": "CreativeMark Hub",
+  "name": "BracketDex Hub",
   "short_name": "CM Hub",
-  "description": "CreativeMark Advertising CRM - Manage clients, leads, quotations, and billing",
+  "description": "BracketDex Technologies CRM - Manage clients, leads, quotations, and billing",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0f0f0f",

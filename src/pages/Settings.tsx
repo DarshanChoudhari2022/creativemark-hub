@@ -25,13 +25,13 @@ const PLATFORM_PRESETS: Record<string, { method: string; desc: string; color: st
 
 const Settings = () => {
   const [company, setCompany] = useState({
-    name: "CreativeMark",
+    name: "BracketDex",
     tagline: "Advertising | Digital Marketing | Branding | Multimedia",
     phone: "+91 98765 43210",
-    email: "hello@creativemark.in",
+    email: "hello@bracketdex.com",
     address: "301, Baner Road, Pune — 411045, Maharashtra",
     gst: "27AAECT1234F1Z5",
-    website: "www.creativemark.in",
+    website: "www.bracketdex.com",
   });
 
   const [notifications, setNotifications] = useState({

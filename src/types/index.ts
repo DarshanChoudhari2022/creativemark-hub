@@ -1,5 +1,5 @@
 // ═══════════════════════════════════════════════════════════
-// CreativeMark CRM — Comprehensive Type Definitions
+// BracketDex CRM — Comprehensive Type Definitions
 // Matches full database schema from spec
 // ═══════════════════════════════════════════════════════════
 

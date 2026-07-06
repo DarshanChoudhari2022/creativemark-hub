@@ -238,7 +238,7 @@ const Clients = () => {
   };
 
   const openSMS = (phone: string, name: string) => {
-    const msg = `Hi ${name}, this is from CreativeMark. `;
+    const msg = `Hi ${name}, this is from BracketDex. `;
     window.open(smsLink(phone, msg), "_blank");
   };
 

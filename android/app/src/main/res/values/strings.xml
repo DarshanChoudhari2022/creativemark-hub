@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">CreativeMark Hub</string>
-    <string name="title_activity_main">CreativeMark Hub</string>
-    <string name="package_name">com.creativemark.hub</string>
-    <string name="custom_url_scheme">com.creativemark.hub</string>
+    <string name="app_name">BracketDex Hub</string>
+    <string name="title_activity_main">BracketDex Hub</string>
+    <string name="package_name">com.bracketdex.hub</string>
+    <string name="custom_url_scheme">com.bracketdex.hub</string>
 </resources>

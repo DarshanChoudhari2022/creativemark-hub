@@ -316,7 +316,7 @@ export default function FieldApp() {
     if (perm === "granted") toast.success("Location permission granted.");
     else
       toast.error(
-        "Permission denied. Open Settings → Apps → CreativeMark Field → Permissions → Location.",
+        "Permission denied. Open Settings → Apps → BracketDex Field → Permissions → Location.",
       );
   };
 
@@ -348,7 +348,7 @@ export default function FieldApp() {
       {/* Header */}
       <header className="bg-slate-900 border-b border-slate-800 px-4 py-3 flex items-center justify-between">
         <div>
-          <h1 className="font-black text-lg tracking-tight">CreativeMark Field</h1>
+          <h1 className="font-black text-lg tracking-tight">BracketDex Field</h1>
           <p className="text-[10px] text-slate-400 uppercase tracking-widest">
             {user.name}
           </p>
@@ -949,7 +949,7 @@ function FieldLogin() {
         <div className="h-24 w-24 rounded-2xl overflow-hidden bg-white flex items-center justify-center shadow-xl shadow-sky-900/30">
           <img
             src="/logo-brand.png"
-            alt="CreativeMark"
+            alt="BracketDex"
             className="w-full h-full object-contain p-1"
           />
         </div>
@@ -970,7 +970,7 @@ function FieldLogin() {
       <Card className="w-full max-w-sm bg-slate-900 border-slate-800 p-6 shadow-2xl">
         <h2 className="text-lg font-bold text-slate-100 mb-1">Sign In</h2>
         <p className="text-xs text-slate-500 mb-6">
-          Use your CreativeMark employee credentials.
+          Use your BracketDex employee credentials.
         </p>
 
         {error && (
@@ -990,7 +990,7 @@ function FieldLogin() {
               type="email"
               autoCapitalize="none"
               autoCorrect="off"
-              placeholder="you@creativemark.com"
+              placeholder="you@bracketdex.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               disabled={loading}
@@ -1045,7 +1045,7 @@ function FieldLogin() {
       </Card>
 
       <p className="mt-8 text-[11px] text-slate-600 tracking-widest uppercase">
-        © 2026 CreativeMark · Field Operations
+        © 2026 BracketDex · Field Operations
       </p>
     </div>
   );
