@@ -1,5 +1,6 @@
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
+import QRCode from "qrcode";
 import type { Quotation, Partner } from "@/types";
 
 // ── Mobile-safe PDF Save ──────────────────────────────────────
@@ -161,8 +162,13 @@ const BRAND_RED = { r: 200, g: 16, b: 32 };
 const BRAND_BLACK = { r: 26, g: 26, b: 26 };
 const BRAND_GRAY = { r: 120, g: 120, b: 120 };
 
-// ── Company Info ──────────────────────────────────────────────
-const COMPANY = {
+// CreativeMark accent: same red as the sample bill letterhead
+const CM_ACCENT = { r: 200, g: 16, b: 32 }; // matching BracketDex red for CreativeMark too
+
+// ── Company Configs ──────────────────────────────────────────
+export type BrandingOption = "BracketDex" | "CreativeMark";
+
+const COMPANY_BRACKETDEX = {
   name: "BracketDex Technologies",
   tagline: "Advertising | Digital Marketing | Branding | Multimedia",
   phone1: "+91 7447332829",
@@ -171,7 +177,57 @@ const COMPANY = {
   website: "https://bracketdex.com/",
   address: "Pune, Maharashtra, India",
   whatsapp: "+91 9309393216",
+  footerLabel: "BRACKETDEX TECHNOLOGIES",
+  upiId: "choudharidarshan556-6@okaxis",
+  upiName: "Darshan S. Choudhary",
 };
+
+const COMPANY_CREATIVEMARK = {
+  name: "CreativeMark Advertising",
+  tagline: "Advertising | Digital Marketing | Branding | Multimedia",
+  phone1: "+91 7447332829",
+  phone2: "+91 9890976952",
+  email: "creativemarkadvertising@gmail.com",
+  website: "https://creativemarkadvertising.com/",
+  address: "Pune, Maharashtra, India",
+  whatsapp: "+91 9309393216",
+  footerLabel: "CREATIVEMARK ADVERTISING",
+  upiId: "choudharidarshan556-6@okaxis",
+  upiName: "Darshan S. Choudhary",
+};
+
+function getCompany(branding: BrandingOption) {
+  return branding === "CreativeMark" ? COMPANY_CREATIVEMARK : COMPANY_BRACKETDEX;
+}
+
+function getAccent(branding: BrandingOption) {
+  return branding === "CreativeMark" ? CM_ACCENT : BRAND_RED;
+}
+
+// ── UPI QR Code Generator ────────────────────────────────────
+async function generateUPIQR(upiId: string, payeeName: string, amount?: number): Promise<string | null> {
+  try {
+    // Build UPI deep link
+    let upiUrl = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(payeeName)}&cu=INR`;
+    if (amount && amount > 0) {
+      upiUrl += `&am=${amount.toFixed(2)}`;
+    }
+    // Generate QR as base64 data URL
+    const dataUrl = await QRCode.toDataURL(upiUrl, {
+      width: 200,
+      margin: 1,
+      errorCorrectionLevel: "M",
+      color: { dark: "#000000", light: "#FFFFFF" },
+    });
+    return dataUrl;
+  } catch (err) {
+    console.warn("[pdf] QR code generation failed:", err);
+    return null;
+  }
+}
+
+// Legacy alias so the rest of the file still compiles for non-quotation PDFs
+const COMPANY = COMPANY_BRACKETDEX;
 
 // ── Default Partner Agreement Terms ───────────────────────────
 export const DEFAULT_PARTNER_TERMS = [
@@ -241,11 +297,17 @@ function formatIndianNumber(num: number): string {
 }
 
 // ── Load logo as base64 for PDF embedding ─────────────────────
-let cachedLogo: string | null = null;
-async function loadLogo(): Promise<string | null> {
-  if (cachedLogo) return cachedLogo;
-  const logoPaths = ["/logo-brand.png", "/logo-full.png", "/logo.jpeg", "logo.jpeg"];
-  
+const logoCache: Partial<Record<BrandingOption, string | null>> = {};
+
+async function loadLogoForBrand(branding: BrandingOption): Promise<string | null> {
+  if (logoCache[branding] !== undefined) return logoCache[branding] as string | null;
+
+  // BracketDex tries its own assets first; CreativeMark looks for creativemark-specific assets.
+  const logoPaths =
+    branding === "CreativeMark"
+      ? ["/cm-logo.png", "/cm-logo.jpeg", "/logo-brand.png", "/logo-full.png", "/logo.jpeg"]
+      : ["/logo-brand.png", "/logo-full.png", "/logo.jpeg"];
+
   for (const path of logoPaths) {
     try {
       const resp = await fetch(path);
@@ -254,25 +316,36 @@ async function loadLogo(): Promise<string | null> {
       return new Promise((resolve) => {
         const reader = new FileReader();
         reader.onload = () => {
-          cachedLogo = reader.result as string;
-          resolve(cachedLogo);
+          logoCache[branding] = reader.result as string;
+          resolve(logoCache[branding] as string);
         };
-        reader.onerror = () => resolve(null);
+        reader.onerror = () => {
+          logoCache[branding] = null;
+          resolve(null);
+        };
         reader.readAsDataURL(blob);
       });
     } catch (e) {
-      console.warn(`Could not load logo from ${path}`);
+      console.warn(`[pdf] Could not load logo from ${path}`);
     }
   }
+  logoCache[branding] = null;
   return null;
 }
 
+// Keep the old single-brand helper for non-quotation PDFs (partner agreements etc.)
+async function loadLogo(): Promise<string | null> {
+  return loadLogoForBrand("BracketDex");
+}
+
 // ── Letterhead ────────────────────────────────────────────────
-function addLetterhead(doc: jsPDF, logoBase64: string | null) {
+function addLetterhead(doc: jsPDF, logoBase64: string | null, branding: BrandingOption = "BracketDex") {
   const pageW = doc.internal.pageSize.getWidth();
+  const company = getCompany(branding);
+  const accent = getAccent(branding);
 
   // Decorative Top Accent
-  doc.setFillColor(BRAND_RED.r, BRAND_RED.g, BRAND_RED.b);
+  doc.setFillColor(accent.r, accent.g, accent.b);
   doc.rect(0, 0, pageW, 1.5, "F");
 
   // Logo
@@ -297,10 +370,10 @@ function addLetterhead(doc: jsPDF, logoBase64: string | null) {
       doc.addImage(logoBase64, "JPEG", 15, 8, 35, 12, undefined, 'FAST');
     }
   } else {
-    doc.setTextColor(BRAND_RED.r, BRAND_RED.g, BRAND_RED.b);
+    doc.setTextColor(accent.r, accent.g, accent.b);
     doc.setFontSize(22);
     doc.setFont("helvetica", "bold");
-    doc.text("BracketDex", 15, 20);
+    doc.text(company.name, 15, 20);
   }
 
   // Right side: Company details
@@ -308,23 +381,23 @@ function addLetterhead(doc: jsPDF, logoBase64: string | null) {
   doc.setFontSize(11);
   doc.setTextColor(BRAND_BLACK.r, BRAND_BLACK.g, BRAND_BLACK.b);
   doc.setFont("helvetica", "bold");
-  doc.text(COMPANY.name, rX, 12, { align: "right" });
+  doc.text(company.name, rX, 12, { align: "right" });
   
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8);
   doc.setTextColor(BRAND_GRAY.r, BRAND_GRAY.g, BRAND_GRAY.b);
-  doc.text(COMPANY.tagline, rX, 16.5, { align: "right" });
+  doc.text(company.tagline, rX, 16.5, { align: "right" });
   
   doc.setTextColor(BRAND_BLACK.r, BRAND_BLACK.g, BRAND_BLACK.b);
   doc.setFontSize(7.5);
-  doc.text(`${COMPANY.phone1}  |  ${COMPANY.phone2}  |  ${COMPANY.email}`, rX, 21, { align: "right" });
+  doc.text(`${company.phone1}  |  ${company.phone2}  |  ${company.email}`, rX, 21, { align: "right" });
   
-  doc.setTextColor(BRAND_RED.r, BRAND_RED.g, BRAND_RED.b);
+  doc.setTextColor(accent.r, accent.g, accent.b);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(9);
-  const displayUrl = COMPANY.website.replace("https://", "").replace(/\/$/, "");
+  const displayUrl = company.website.replace("https://", "").replace(/\/$/, "");
   doc.text(displayUrl, rX, 26, { align: "right" });
-  doc.link(rX - doc.getTextWidth(displayUrl), 23, doc.getTextWidth(displayUrl), 5, { url: COMPANY.website });
+  doc.link(rX - doc.getTextWidth(displayUrl), 23, doc.getTextWidth(displayUrl), 5, { url: company.website });
 
   doc.setDrawColor(230, 230, 230);
   doc.setLineWidth(0.3);
@@ -332,10 +405,12 @@ function addLetterhead(doc: jsPDF, logoBase64: string | null) {
 }
 
 // ── Footer ────────────────────────────────────────────────────
-function addFooter(doc: jsPDF, pageNum: number) {
+function addFooter(doc: jsPDF, pageNum: number, branding: BrandingOption = "BracketDex") {
   const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
   const footerY = pageH - 32;
+  const company = getCompany(branding);
+  const accent = getAccent(branding);
   
   doc.setDrawColor(220, 220, 220);
   doc.setLineWidth(0.2);
@@ -345,30 +420,30 @@ function addFooter(doc: jsPDF, pageNum: number) {
   doc.setFontSize(7.5);
   doc.setFont("helvetica", "bold");
   doc.setTextColor(BRAND_GRAY.r, BRAND_GRAY.g, BRAND_GRAY.b);
-  doc.text("BRACKETDEX TECHNOLOGIES", centerX, footerY + 6, { align: "center" });
+  doc.text(company.footerLabel, centerX, footerY + 6, { align: "center" });
 
-  doc.setTextColor(BRAND_RED.r, BRAND_RED.g, BRAND_RED.b);
+  doc.setTextColor(accent.r, accent.g, accent.b);
   doc.setFontSize(9);
-  const footerUrl = COMPANY.website.replace("https://", "").replace(/\/$/, "");
+  const footerUrl = company.website.replace("https://", "").replace(/\/$/, "");
   doc.text(footerUrl, centerX, footerY + 11, { align: "center" });
-  doc.link(centerX - (doc.getTextWidth(footerUrl) / 2), footerY + 8, doc.getTextWidth(footerUrl), 5, { url: COMPANY.website });
+  doc.link(centerX - (doc.getTextWidth(footerUrl) / 2), footerY + 8, doc.getTextWidth(footerUrl), 5, { url: company.website });
 
   doc.setFont("helvetica", "normal");
   doc.setTextColor(BRAND_GRAY.r, BRAND_GRAY.g, BRAND_GRAY.b);
   doc.setFontSize(7);
-  doc.text(`${COMPANY.address}  •  ${COMPANY.phone1}  •  ${COMPANY.phone2}  •  ${COMPANY.email}`, centerX, footerY + 16, { align: "center" });
+  doc.text(`${company.address}  •  ${company.phone1}  •  ${company.phone2}  •  ${company.email}`, centerX, footerY + 16, { align: "center" });
 
   // WhatsApp Customer Support line
   doc.setFontSize(7);
   doc.setFont("helvetica", "bold");
   doc.setTextColor(37, 211, 102); // WhatsApp green
-  const waText = `WhatsApp Support: ${COMPANY.whatsapp}`;
+  const waText = `WhatsApp Support: ${company.whatsapp}`;
   doc.text(waText, centerX, footerY + 21, { align: "center" });
-  const waUrl = `https://wa.me/919309393216`;
+  const waUrl = `https://wa.me/${company.whatsapp.replace(/[^\d]/g, "")}`;
   const waTextW = doc.getTextWidth(waText);
   doc.link(centerX - waTextW / 2, footerY + 18, waTextW, 5, { url: waUrl });
 
-  doc.setFillColor(BRAND_RED.r, BRAND_RED.g, BRAND_RED.b);
+  doc.setFillColor(accent.r, accent.g, accent.b);
   doc.rect(centerX - 20, pageH - 5, 40, 0.5, "F");
 
   doc.setFontSize(8);
@@ -377,11 +452,13 @@ function addFooter(doc: jsPDF, pageNum: number) {
 }
 
 // ── Quotation / Bill PDF ──────────────────────────────────────
-export async function generateQuotationPDF(q: any) {
+export async function generateQuotationPDF(q: any, branding: BrandingOption = "BracketDex", includeQR: boolean = false) {
   const doc = new jsPDF();
   const pageW = doc.internal.pageSize.getWidth();
-  const logoBase64 = await loadLogo();
-  addLetterhead(doc, logoBase64);
+  const accent = getAccent(branding);
+  const company = getCompany(branding);
+  const logoBase64 = await loadLogoForBrand(branding);
+  addLetterhead(doc, logoBase64, branding);
 
   const isBill = q.type === "Bill";
   let y = 38;
@@ -394,7 +471,7 @@ export async function generateQuotationPDF(q: any) {
   const docNum = q.quoteNumber || q.quote_number || q.number || "";
   doc.setFontSize(9);
   doc.setFont("helvetica", "normal");
-  doc.setTextColor(BRAND_RED.r, BRAND_RED.g, BRAND_RED.b);
+  doc.setTextColor(accent.r, accent.g, accent.b);
   doc.text(docNum, pageW - 15, y, { align: "right" });
   y += 10;
 
@@ -439,7 +516,7 @@ export async function generateQuotationPDF(q: any) {
       fmtINR(item.rate || 0),
       fmtINR(item.amount || 0),
     ]),
-    headStyles: { fillColor: [BRAND_RED.r, BRAND_RED.g, BRAND_RED.b], textColor: [255, 255, 255], fontStyle: "bold", fontSize: 8.5, cellPadding: 3 },
+    headStyles: { fillColor: [accent.r, accent.g, accent.b], textColor: [255, 255, 255], fontStyle: "bold", fontSize: 8.5, cellPadding: 3 },
     bodyStyles: { fontSize: 8.5, cellPadding: 3, textColor: [BRAND_BLACK.r, BRAND_BLACK.g, BRAND_BLACK.b] },
     alternateRowStyles: { fillColor: [252, 252, 252] },
     columnStyles: {
@@ -485,11 +562,11 @@ export async function generateQuotationPDF(q: any) {
     y += 6;
   }
 
-  doc.setDrawColor(BRAND_RED.r, BRAND_RED.g, BRAND_RED.b);
+  doc.setDrawColor(accent.r, accent.g, accent.b);
   doc.setLineWidth(0.5);
   doc.line(totalsX - 2, y - 2, pageW - 12, y - 2);
 
-  doc.setFillColor(BRAND_RED.r, BRAND_RED.g, BRAND_RED.b);
+  doc.setFillColor(accent.r, accent.g, accent.b);
   doc.roundedRect(totalsX - 2, y, pageW - totalsX + 2 - 12, 10, 1, 1, "F");
   doc.setFont("helvetica", "bold");
   doc.setFontSize(10);
@@ -512,7 +589,7 @@ export async function generateQuotationPDF(q: any) {
       y += 7;
 
       const balanceDue = totalVal - amountPaid;
-      doc.setDrawColor(BRAND_RED.r, BRAND_RED.g, BRAND_RED.b);
+      doc.setDrawColor(accent.r, accent.g, accent.b);
       doc.setLineWidth(0.3);
       doc.line(totalsX - 2, y - 2, pageW - 12, y - 2);
 
@@ -523,7 +600,7 @@ export async function generateQuotationPDF(q: any) {
         doc.text("Balance Due:", totalsX, y + 2);
         doc.text("PAID IN FULL", pageW - 15, y + 2, { align: "right" });
       } else {
-        doc.setTextColor(BRAND_RED.r, BRAND_RED.g, BRAND_RED.b);
+        doc.setTextColor(accent.r, accent.g, accent.b);
         doc.text("Balance Due:", totalsX, y + 2);
         doc.text(fmtINR(balanceDue), pageW - 15, y + 2, { align: "right" });
       }
@@ -559,9 +636,9 @@ export async function generateQuotationPDF(q: any) {
     // Check if bank box fits on current page, else add a new page
     const pageH = doc.internal.pageSize.getHeight();
     if (y + bankBoxHeight + 60 > pageH) {
-      addFooter(doc, doc.getNumberOfPages());
+      addFooter(doc, doc.getNumberOfPages(), branding);
       doc.addPage();
-      addLetterhead(doc, logoBase64);
+      addLetterhead(doc, logoBase64, branding);
       y = 42;
     }
 
@@ -571,7 +648,7 @@ export async function generateQuotationPDF(q: any) {
     doc.roundedRect(12, y, pageW - 24, bankBoxHeight, 2, 2, "S");
     doc.setFontSize(8);
     doc.setFont("helvetica", "bold");
-    doc.setTextColor(BRAND_RED.r, BRAND_RED.g, BRAND_RED.b);
+    doc.setTextColor(accent.r, accent.g, accent.b);
     doc.text("BANK DETAILS FOR PAYMENT", 16, y + 6);
     doc.setFont("helvetica", "normal");
     doc.setFontSize(8);
@@ -598,9 +675,9 @@ export async function generateQuotationPDF(q: any) {
   // Check if terms fit on current page — if not, add a new page
   const pageH = doc.internal.pageSize.getHeight();
   if (y + 50 > pageH) {
-    addFooter(doc, doc.getNumberOfPages());
+    addFooter(doc, doc.getNumberOfPages(), branding);
     doc.addPage();
-    addLetterhead(doc, logoBase64);
+    addLetterhead(doc, logoBase64, branding);
     y = 42;
   }
 
@@ -617,37 +694,70 @@ export async function generateQuotationPDF(q: any) {
     const termLines = doc.splitTextToSize(term.trim(), 170);
     // Check if this term block fits, else add a new page
     if (y + termLines.length * 3.5 + 2 > pageH - 30) {
-      addFooter(doc, doc.getNumberOfPages());
+      addFooter(doc, doc.getNumberOfPages(), branding);
       doc.addPage();
-      addLetterhead(doc, logoBase64);
+      addLetterhead(doc, logoBase64, branding);
       y = 42;
     }
     doc.text(termLines, 15, y);
     y += termLines.length * 3.5 + 1;
   });
 
-  // Signature block — ensure it fits on the page
-  const sigBlockHeight = 30;
-  if (y + sigBlockHeight > pageH - 20) {
-    addFooter(doc, doc.getNumberOfPages());
+  // ── Optional UPI QR Code ──
+  if (includeQR) {
+    const qrAmount = q.grandTotal || q.grand_total || q.total || 0;
+    const qrBase64 = await generateUPIQR(company.upiId, company.upiName, qrAmount > 0 ? qrAmount : undefined);
+    if (qrBase64) {
+      const qrBlockHeight = 65;
+      if (y + qrBlockHeight > pageH - 35) {
+        addFooter(doc, doc.getNumberOfPages(), branding);
+        doc.addPage();
+        addLetterhead(doc, logoBase64, branding);
+        y = 42;
+      }
+
+      y += 4;
+      doc.setFontSize(9);
+      doc.setFont("helvetica", "bold");
+      doc.setTextColor(accent.r, accent.g, accent.b);
+      doc.text("Scan to Pay", pageW / 2, y, { align: "center" });
+      y += 3;
+
+      const qrSize = 42;
+      const qrX = (pageW - qrSize) / 2;
+      doc.addImage(qrBase64, "PNG", qrX, y, qrSize, qrSize);
+      y += qrSize + 4;
+
+      doc.setFontSize(7);
+      doc.setFont("helvetica", "normal");
+      doc.setTextColor(BRAND_GRAY.r, BRAND_GRAY.g, BRAND_GRAY.b);
+      doc.text(`UPI ID: ${company.upiId}`, pageW / 2, y, { align: "center" });
+      y += 4;
+      doc.text("Scan to pay with any UPI app", pageW / 2, y, { align: "center" });
+      y += 6;
+    }
+  }
+
+  // ── Computer Generated Notice (replaces Authorized Signatory) ──
+  const noticeBlockHeight = 12;
+  if (y + noticeBlockHeight > pageH - 35) {
+    addFooter(doc, doc.getNumberOfPages(), branding);
     doc.addPage();
-    addLetterhead(doc, logoBase64);
+    addLetterhead(doc, logoBase64, branding);
     y = 42;
   }
 
-  y = Math.max(y + 8, Math.min(250, pageH - 50));
-  doc.setFontSize(9);
-  doc.setTextColor(BRAND_BLACK.r, BRAND_BLACK.g, BRAND_BLACK.b);
-  doc.setFont("helvetica", "bold");
-  doc.text(`For ${COMPANY.name}`, pageW - 60, y);
-  y += 14;
-  doc.setDrawColor(BRAND_GRAY.r, BRAND_GRAY.g, BRAND_GRAY.b);
-  doc.line(pageW - 70, y, pageW - 15, y);
+  y = Math.max(y + 4, Math.min(260, pageH - 45));
+  doc.setDrawColor(220, 220, 220);
+  doc.setLineWidth(0.2);
+  doc.line(15, y, pageW - 15, y);
+  y += 5;
   doc.setFontSize(7);
-  doc.setFont("helvetica", "normal");
-  doc.text("Authorized Signatory", pageW - 42, y + 4, { align: "center" });
+  doc.setFont("helvetica", "italic");
+  doc.setTextColor(BRAND_GRAY.r, BRAND_GRAY.g, BRAND_GRAY.b);
+  doc.text("This is a computer generated document and does not require a physical signature.", pageW / 2, y, { align: "center" });
 
-  addFooter(doc, doc.getNumberOfPages());
+  addFooter(doc, doc.getNumberOfPages(), branding);
   await savePDFMobile(doc, `${q.quoteNumber || q.quote_number || q.number || "document"}.pdf`);
 }
 

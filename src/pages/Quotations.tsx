@@ -18,7 +18,7 @@ import { ConfirmEditDialog } from "@/components/ConfirmEditDialog";
 import { SERVICE_PRESETS, DEFAULT_TERMS_QUOTATION, DEFAULT_TERMS_BILL } from "@/data/quotations";
 import { WHATSAPP_TEMPLATES } from "@/data/whatsappTemplates";
 import { formatINR, formatDateDDMMYYYY, waLink } from "@/lib/format";
-import { generateQuotationPDF } from "@/lib/pdf";
+import { generateQuotationPDF, type BrandingOption } from "@/lib/pdf";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
 import { Masked } from "@/components/Masked";
@@ -66,6 +66,12 @@ const Quotations = () => {
   const [distExpenses, setDistExpenses] = useState<Array<{ id: string; title: string; amount: string; category: string }>>([]);
   const [distShares, setDistShares] = useState<Array<{ id: string; employee_id: string; employee_name: string; job_role: string; amount: string }>>([]);
   const [distSaving, setDistSaving] = useState(false);
+
+  // Branding picker for PDF download
+  const [pdfBrandingOpen, setPdfBrandingOpen] = useState(false);
+  const [pdfBrandingTarget, setPdfBrandingTarget] = useState<any | null>(null);
+  const [selectedBranding, setSelectedBranding] = useState<BrandingOption>("BracketDex");
+  const [includeQR, setIncludeQR] = useState(false);
 
   // Builder state — GST defaults to OFF per user request
   const [type, setType] = useState<"Quotation" | "Bill">("Quotation");
@@ -342,7 +348,18 @@ const Quotations = () => {
     }, 800);
   };
 
-  const downloadPDF = async (q: any) => {
+  // Open branding picker, then generate PDF
+  const openBrandingPicker = (q: any) => {
+    setPdfBrandingTarget(q);
+    setSelectedBranding("BracketDex");
+    setIncludeQR(false);
+    setPdfBrandingOpen(true);
+  };
+
+  const downloadPDFWithBranding = async () => {
+    const q = pdfBrandingTarget;
+    if (!q) return;
+    setPdfBrandingOpen(false);
     // Map Supabase shape to PDF generator expected shape
     const pdfData = {
       ...q,
@@ -369,12 +386,14 @@ const Quotations = () => {
       amountPaid: q.amount_paid || 0,
     };
     try {
-      await generateQuotationPDF(pdfData as any);
+      await generateQuotationPDF(pdfData as any, selectedBranding, includeQR);
       toast.success("PDF ready");
     } catch (err: any) {
       toast.error(err?.message || "Could not save PDF");
     }
   };
+
+  const downloadPDF = (q: any) => openBrandingPicker(q);
 
   const updateStatus = async (q: any, newStatus: string) => {
     const { error } = await supabase.from("quotations").update({ status: newStatus }).eq("id", q.id);
@@ -661,6 +680,75 @@ const Quotations = () => {
 
   return (
     <div>
+      {/* ── Branding Picker Dialog ─────────────────────────────── */}
+      <Dialog open={pdfBrandingOpen} onOpenChange={setPdfBrandingOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <FileText className="h-5 w-5 text-primary" />
+              Select Branding for PDF
+            </DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground mb-4">
+            Choose which company letterhead to use for this document.
+          </p>
+          <div className="grid grid-cols-2 gap-3">
+            {/* BracketDex */}
+            <button
+              type="button"
+              onClick={() => setSelectedBranding("BracketDex")}
+              className={`flex flex-col items-center gap-2 rounded-xl border-2 p-4 text-sm font-semibold transition-all hover:shadow-md focus:outline-none ${
+                selectedBranding === "BracketDex"
+                  ? "border-red-600 bg-red-50 text-red-700 ring-2 ring-red-200"
+                  : "border-border bg-white text-foreground hover:border-red-400"
+              }`}
+            >
+              <span className="text-2xl font-bold tracking-tight text-red-600">BX</span>
+              <span>BracketDex</span>
+              <span className="text-xs font-normal text-muted-foreground text-center leading-tight">
+                BracketDex Technologies
+              </span>
+            </button>
+
+            {/* CreativeMark */}
+            <button
+              type="button"
+              onClick={() => setSelectedBranding("CreativeMark")}
+              className={`flex flex-col items-center gap-2 rounded-xl border-2 p-4 text-sm font-semibold transition-all hover:shadow-md focus:outline-none ${
+                selectedBranding === "CreativeMark"
+                  ? "border-red-600 bg-red-50 text-red-700 ring-2 ring-red-200"
+                  : "border-border bg-white text-foreground hover:border-red-400"
+              }`}
+            >
+              <span className="text-2xl font-bold tracking-tight text-red-600">CM</span>
+              <span>CreativeMark</span>
+              <span className="text-xs font-normal text-muted-foreground text-center leading-tight">
+                CreativeMark Advertising
+              </span>
+            </button>
+          </div>
+
+          {/* QR Code Toggle */}
+          <div className="flex items-center justify-between rounded-lg border p-3 mt-3">
+            <div className="space-y-0.5">
+              <Label className="text-sm font-medium">Include UPI QR Code</Label>
+              <p className="text-xs text-muted-foreground">Add a scannable payment QR to the PDF</p>
+            </div>
+            <Switch checked={includeQR} onCheckedChange={setIncludeQR} />
+          </div>
+
+          <DialogFooter className="mt-3 flex gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setPdfBrandingOpen(false)}>
+              Cancel
+            </Button>
+            <Button size="sm" onClick={downloadPDFWithBranding} className="bg-primary hover:bg-primary-hover">
+              <Download className="h-4 w-4 mr-1" />
+              Generate PDF
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <PageHeader
         title="Quotations & Bills"
         subtitle={`${quotations.length} documents`}
