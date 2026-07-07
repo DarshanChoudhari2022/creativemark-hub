@@ -86,6 +86,8 @@ const Quotations = () => {
   const [notes, setNotes] = useState("");
   const [bankDetails, setBankDetails] = useState("");
   const [upiId, setUpiId] = useState("");
+  const [docDate, setDocDate] = useState(new Date().toISOString().slice(0, 10));
+  const [dueDate, setDueDate] = useState(new Date(Date.now() + 20 * 86400000).toISOString().slice(0, 10));
 
   // Update terms when type changes if they are still the default
   useEffect(() => {
@@ -193,9 +195,9 @@ const Quotations = () => {
       quote_number: quoteNumber,
       type,
       status: editingQ ? editingQ.status : status,
-      date: editingQ ? editingQ.date : new Date().toISOString().slice(0, 10),
-      valid_until: type === "Quotation" ? (editingQ?.valid_until || new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10)) : null,
-      due_date: type === "Bill" ? (editingQ?.due_date || new Date(Date.now() + 20 * 86400000).toISOString().slice(0, 10)) : null,
+      date: docDate,
+      valid_until: type === "Quotation" ? dueDate : null,
+      due_date: type === "Bill" ? dueDate : null,
       client_id: isClient ? recipientId : null,
       lead_id: !isClient ? recipientId : null,
       client_name: customRecipientName || recipient.name,
@@ -292,6 +294,8 @@ const Quotations = () => {
     setNotes("");
     setBankDetails("");
     setUpiId("");
+    setDocDate(new Date().toISOString().slice(0, 10));
+    setDueDate(new Date(Date.now() + 20 * 86400000).toISOString().slice(0, 10));
   };
 
   // Request an edit — shows confirmation gate first
@@ -322,6 +326,8 @@ const Quotations = () => {
     setNotes(q.internal_notes || "");
     setBankDetails(q.bank_details || "");
     setUpiId(q.upi_id || "");
+    setDocDate(q.date || new Date().toISOString().slice(0, 10));
+    setDueDate(q.due_date || q.valid_until || new Date(Date.now() + 20 * 86400000).toISOString().slice(0, 10));
     setAddOpen(true);
     });
   };
@@ -394,6 +400,15 @@ const Quotations = () => {
   };
 
   const downloadPDF = (q: any) => openBrandingPicker(q);
+
+  // Inline update due/valid date from table
+  const updateDueDate = async (q: any, newDate: string) => {
+    const field = q.type === "Bill" ? "due_date" : "valid_until";
+    const { error } = await supabase.from("quotations").update({ [field]: newDate }).eq("id", q.id);
+    if (error) { toast.error("Failed to update date: " + error.message); return; }
+    setQuotations(prev => prev.map(x => x.id === q.id ? { ...x, [field]: newDate } : x));
+    toast.success("Date updated");
+  };
 
   const updateStatus = async (q: any, newStatus: string) => {
     const { error } = await supabase.from("quotations").update({ status: newStatus }).eq("id", q.id);
@@ -800,6 +815,17 @@ const Quotations = () => {
                     <p className="text-[10px] text-muted-foreground mt-1">This allows you to customize the name without changing the client record.</p>
                   </div>
 
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <Label>Document Date</Label>
+                      <Input type="date" value={docDate} onChange={(e) => setDocDate(e.target.value)} />
+                    </div>
+                    <div>
+                      <Label>{type === "Bill" ? "Due Date" : "Valid Until"}</Label>
+                      <Input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
+                    </div>
+                  </div>
+
                   {/* Project link — makes the bill reflect inside the Project's Sales tab */}
                   <div>
                     <Label className="flex items-center gap-1.5">
@@ -993,7 +1019,14 @@ const Quotations = () => {
                 <TableCell className="font-mono font-semibold">{q.quote_number}</TableCell>
                 <TableCell className="font-semibold"><Masked>{q.client_name}</Masked> {q.lead_id ? <span className="text-[10px] text-muted-foreground ml-1">(Lead)</span> : ""}</TableCell>
                 <TableCell className="text-sm text-muted-foreground font-mono">{q.date ? formatDateDDMMYYYY(new Date(q.date)) : ""}</TableCell>
-                <TableCell className="text-sm text-muted-foreground font-mono">{(q.due_date || q.valid_until) ? formatDateDDMMYYYY(new Date(q.due_date || q.valid_until)) : "—"}</TableCell>
+                <TableCell className="text-sm text-muted-foreground font-mono">
+                  <Input
+                    type="date"
+                    className="h-7 w-[120px] text-xs font-mono border-0 bg-transparent hover:bg-muted/40 focus:bg-white px-1"
+                    value={q.due_date || q.valid_until || ""}
+                    onChange={(e) => updateDueDate(q, e.target.value)}
+                  />
+                </TableCell>
                 <TableCell className="text-right font-bold"><Masked placeholder="₹•••••">{formatINR(q.grand_total || 0)}</Masked></TableCell>
                 <TableCell className="text-right text-green-600 font-semibold text-sm"><Masked placeholder="₹•••••">{q.type === "Bill" && (q.amount_paid || 0) > 0 ? formatINR(q.amount_paid) : "—"}</Masked></TableCell>
                 <TableCell className={`text-right font-bold text-sm ${q.type === "Bill" && (q.grand_total || 0) - (q.amount_paid || 0) > 0 ? "text-primary" : ""}`}><Masked placeholder="₹•••••">{q.type === "Bill" ? formatINR((q.grand_total || 0) - (q.amount_paid || 0)) : "—"}</Masked></TableCell>
