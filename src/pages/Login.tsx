@@ -68,14 +68,14 @@ export default function Login() {
         <div className="absolute top-0 left-0 right-0 h-1.5 bg-primary" />
         
         <div className="flex flex-col items-center mb-8 gap-2 text-center">
-          <div className="h-24 w-24 mb-2 flex items-center justify-center">
+          <div className="h-32 w-32 mb-2 flex items-center justify-center">
             <img 
               src="/logo-brand.png" 
-              alt="Creative Mark" 
+              alt="BracketDex" 
               className="w-full h-full object-contain animate-in zoom-in-50 duration-700" 
             />
           </div>
-          <h1 className="text-3xl font-black tracking-tight text-foreground uppercase">Creative Mark</h1>
+          <h1 className="text-3xl font-black tracking-tight text-foreground uppercase">BracketDex</h1>
           <p className="text-xs text-muted-foreground font-bold tracking-widest uppercase opacity-70">Enterprise CRM Workspace</p>
         </div>
 

@@ -54,7 +54,7 @@ export function AppSidebar() {
 
   return (
     <Sidebar collapsible="icon" className="border-r border-sidebar-border">
-      <SidebarHeader className="h-16 flex items-center px-3 border-b border-sidebar-border">
+      <SidebarHeader className="h-20 flex items-center px-3 border-b border-sidebar-border">
         <BrandLogo collapsed={collapsed} />
       </SidebarHeader>
       <SidebarContent>

@@ -20,10 +20,10 @@
     --popover: 0 0% 100%;
     --popover-foreground: 0 0% 10%;
 
-    /* Brand red */
-    --primary: 354 81% 50%;
+    /* Brand blue */
+    --primary: 221 83% 53%;
     --primary-foreground: 0 0% 100%;
-    --primary-hover: 354 81% 44%;
+    --primary-hover: 221 83% 45%;
 
     --secondary: 0 0% 95%;
     --secondary-foreground: 0 0% 10%;
@@ -45,22 +45,22 @@
 
     --border: 0 0% 92%;
     --input: 0 0% 92%;
-    --ring: 354 81% 50%;
+    --ring: 221 83% 53%;
 
     --radius: 0.625rem;
 
-    /* Sidebar — white with red accents */
+    /* Sidebar — white with blue accents */
     --sidebar-background: 0 0% 100%;
     --sidebar-foreground: 0 0% 20%;
-    --sidebar-primary: 354 81% 50%;
+    --sidebar-primary: 221 83% 53%;
     --sidebar-primary-foreground: 0 0% 100%;
     --sidebar-accent: 0 0% 96%;
     --sidebar-accent-foreground: 0 0% 10%;
     --sidebar-border: 0 0% 92%;
-    --sidebar-ring: 354 81% 50%;
+    --sidebar-ring: 221 83% 53%;
 
     /* Event colors */
-    --event-shoot: 354 81% 50%;
+    --event-shoot: 221 83% 53%;
     --event-meeting: 0 0% 10%;
     --event-internal: 0 0% 60%;
 
@@ -75,7 +75,7 @@
     --card-foreground: 0 0% 98%;
     --popover: 0 0% 10%;
     --popover-foreground: 0 0% 98%;
-    --primary: 354 81% 55%;
+    --primary: 221 83% 60%;
     --primary-foreground: 0 0% 100%;
     --secondary: 0 0% 15%;
     --secondary-foreground: 0 0% 98%;
@@ -87,15 +87,15 @@
     --destructive-foreground: 0 0% 100%;
     --border: 0 0% 18%;
     --input: 0 0% 18%;
-    --ring: 354 81% 55%;
+    --ring: 221 83% 60%;
     --sidebar-background: 0 0% 10%;
     --sidebar-foreground: 0 0% 90%;
-    --sidebar-primary: 354 81% 55%;
+    --sidebar-primary: 221 83% 60%;
     --sidebar-primary-foreground: 0 0% 100%;
     --sidebar-accent: 0 0% 15%;
     --sidebar-accent-foreground: 0 0% 98%;
     --sidebar-border: 0 0% 18%;
-    --sidebar-ring: 354 81% 55%;
+    --sidebar-ring: 221 83% 60%;
   }
 }
 

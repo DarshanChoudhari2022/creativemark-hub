@@ -714,11 +714,11 @@ const Quotations = () => {
               onClick={() => setSelectedBranding("BracketDex")}
               className={`flex flex-col items-center gap-2 rounded-xl border-2 p-4 text-sm font-semibold transition-all hover:shadow-md focus:outline-none ${
                 selectedBranding === "BracketDex"
-                  ? "border-red-600 bg-red-50 text-red-700 ring-2 ring-red-200"
-                  : "border-border bg-white text-foreground hover:border-red-400"
+                  ? "border-blue-600 bg-blue-50 text-blue-700 ring-2 ring-blue-200"
+                  : "border-border bg-white text-foreground hover:border-blue-400"
               }`}
             >
-              <span className="text-2xl font-bold tracking-tight text-red-600">BX</span>
+              <span className="text-2xl font-bold tracking-tight text-blue-600">BX</span>
               <span>BracketDex</span>
               <span className="text-xs font-normal text-muted-foreground text-center leading-tight">
                 BracketDex Technologies

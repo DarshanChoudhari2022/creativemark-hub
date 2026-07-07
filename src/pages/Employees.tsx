@@ -421,7 +421,7 @@ const Employees = () => {
                         onChange={(e) => setForm({ ...form, password: e.target.value })}
                         placeholder="Default: Creative@123"
                       />
-                      <p className="text-[10px] text-muted-foreground mt-0.5">Employee uses this to log in to the Creative Mark Field App</p>
+                      <p className="text-[10px] text-muted-foreground mt-0.5">Employee uses this to log in to the BracketDex Field App</p>
                     </div>
                   )}
                   <div className="grid grid-cols-2 gap-3">

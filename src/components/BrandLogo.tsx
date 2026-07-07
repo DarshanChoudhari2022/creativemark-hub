@@ -12,21 +12,21 @@ export const BrandLogo = ({ collapsed = false }: Props) => {
         <div className="absolute -inset-0.5 bg-gradient-to-r from-primary to-primary-hover rounded-lg blur opacity-25 group-hover:opacity-50 transition duration-1000 group-hover:duration-200"></div>
         <img 
           src={logo} 
-          alt="CM" 
+          alt="BracketDex" 
           className={cn(
             "relative rounded-lg object-contain bg-white border border-border/50 shadow-sm transition-all duration-300",
-            collapsed ? "h-9 w-9" : "h-10 w-10"
+            collapsed ? "h-10 w-10" : "h-14 w-14"
           )} 
         />
       </div>
       
       {!collapsed && (
         <div className="leading-tight">
-          <div className="font-black text-[16px] tracking-tight text-foreground bg-clip-text text-transparent bg-gradient-to-br from-foreground to-foreground/70">
-            CREATIVE MARK
+          <div className="font-black text-[18px] tracking-tight text-foreground bg-clip-text text-transparent bg-gradient-to-br from-foreground to-foreground/70">
+            BRACKETDEX
           </div>
-          <div className="text-[9px] text-muted-foreground font-medium uppercase tracking-[0.1em]">
-            Advertising · Branding
+          <div className="text-[10px] text-muted-foreground font-bold uppercase tracking-[0.1em]">
+            CRM & Operations
           </div>
         </div>
       )}

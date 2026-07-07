@@ -158,7 +158,7 @@ async function savePDFMobile(doc: jsPDF, filename: string) {
 }
 
 // ── Brand Colors ──────────────────────────────────────────────
-const BRAND_RED = { r: 200, g: 16, b: 32 };
+const BRAND_BLUE = { r: 37, g: 99, b: 235 };
 const BRAND_BLACK = { r: 26, g: 26, b: 26 };
 const BRAND_GRAY = { r: 120, g: 120, b: 120 };
 
@@ -201,7 +201,7 @@ function getCompany(branding: BrandingOption) {
 }
 
 function getAccent(branding: BrandingOption) {
-  return branding === "CreativeMark" ? CM_ACCENT : BRAND_RED;
+  return branding === "CreativeMark" ? CM_ACCENT : BRAND_BLUE;
 }
 
 // ── UPI QR Code Generator ────────────────────────────────────
@@ -826,7 +826,7 @@ export async function generatePartnerAgreementPDF(partner: Partner) {
   let y = 42;
 
   // ── Title Header ──
-  doc.setFillColor(BRAND_RED.r, BRAND_RED.g, BRAND_RED.b);
+  doc.setFillColor(BRAND_BLUE.r, BRAND_BLUE.g, BRAND_BLUE.b);
   doc.rect(margin, y, contentW, 10, "F");
   doc.setFontSize(14);
   doc.setFont("helvetica", "bold");
@@ -872,7 +872,7 @@ export async function generatePartnerAgreementPDF(partner: Partner) {
 
   doc.setFontSize(10);
   doc.setFont("helvetica", "bold");
-  doc.setTextColor(BRAND_RED.r, BRAND_RED.g, BRAND_RED.b);
+  doc.setTextColor(BRAND_BLUE.r, BRAND_BLUE.g, BRAND_BLUE.b);
   doc.text("ENGAGEMENT OVERVIEW", margin + 5, y + 8);
 
   doc.setFontSize(9);
@@ -882,7 +882,7 @@ export async function generatePartnerAgreementPDF(partner: Partner) {
   let gridY = y + 16;
   doc.text("Partner ID:", margin + 5, gridY);
   doc.setFont("helvetica", "bold");
-  doc.text(`CM-PRT-${String(partner.id).slice(0, 5).toUpperCase()}`, margin + 45, gridY);
+  doc.text(`BD-PRT-${String(partner.id).slice(0, 5).toUpperCase()}`, margin + 45, gridY);
   
   gridY += 7;
   doc.setFont("helvetica", "normal");
@@ -903,7 +903,7 @@ export async function generatePartnerAgreementPDF(partner: Partner) {
   const rateText = partner.commissionType === "Percentage" 
     ? `${partner.commissionRate}% of Net Project Value` 
     : `${fmtINR(partner.commissionRate || 0)} Flat per Project`;
-  doc.setTextColor(BRAND_RED.r, BRAND_RED.g, BRAND_RED.b);
+  doc.setTextColor(BRAND_BLUE.r, BRAND_BLUE.g, BRAND_BLUE.b);
   doc.text(rateText, margin + 45, gridY);
 
   y += 55;
@@ -914,7 +914,7 @@ export async function generatePartnerAgreementPDF(partner: Partner) {
   doc.setTextColor(BRAND_BLACK.r, BRAND_BLACK.g, BRAND_BLACK.b);
   doc.text("TERMS & CONDITIONS", margin, y);
   y += 2;
-  doc.setDrawColor(BRAND_RED.r, BRAND_RED.g, BRAND_RED.b);
+  doc.setDrawColor(BRAND_BLUE.r, BRAND_BLUE.g, BRAND_BLUE.b);
   doc.setLineWidth(0.8);
   doc.line(margin, y, margin + 30, y);
   y += 8;
@@ -955,7 +955,7 @@ export async function generatePartnerAgreementPDF(partner: Partner) {
   doc.roundedRect(margin, y, contentW, 25, 2, 2, "F");
   doc.setFont("helvetica", "bold");
   doc.setFontSize(9);
-  doc.setTextColor(BRAND_RED.r, BRAND_RED.g, BRAND_RED.b);
+  doc.setTextColor(BRAND_BLUE.r, BRAND_BLUE.g, BRAND_BLUE.b);
   doc.text("PARTNER SETTLEMENT DETAILS (As Provided)", margin + 5, y + 7);
   
   doc.setFontSize(8);
@@ -1054,7 +1054,7 @@ export async function generateReceiptPDF(receipt: {
   // Receipt reference number
   doc.setFontSize(9);
   doc.setFont("helvetica", "normal");
-  doc.setTextColor(BRAND_RED.r, BRAND_RED.g, BRAND_RED.b);
+  doc.setTextColor(BRAND_BLUE.r, BRAND_BLUE.g, BRAND_BLUE.b);
   const receiptRef = `RCPT/${formatDate(receipt.date || new Date()).replace(/\//g, '')}/${receipt.invoiceNo || 'GEN'}`;
   doc.text(`Ref: ${receiptRef}`, pageW - margin, y, { align: "right" });
   y += 14;
@@ -1099,8 +1099,8 @@ export async function generateReceiptPDF(receipt: {
 
   y += infoBoxH + 10;
 
-  // ── Amount Section (Red Banner) ──
-  doc.setFillColor(BRAND_RED.r, BRAND_RED.g, BRAND_RED.b);
+  // ── Amount Section (Blue Banner) ──
+  doc.setFillColor(BRAND_BLUE.r, BRAND_BLUE.g, BRAND_BLUE.b);
   doc.roundedRect(margin, y, contentW, 28, 2, 2, "F");
   
   doc.setFontSize(9);
@@ -1132,7 +1132,7 @@ export async function generateReceiptPDF(receipt: {
   doc.setTextColor(BRAND_BLACK.r, BRAND_BLACK.g, BRAND_BLACK.b);
   doc.text("Account Summary", margin, y);
   y += 2;
-  doc.setDrawColor(BRAND_RED.r, BRAND_RED.g, BRAND_RED.b);
+  doc.setDrawColor(BRAND_BLUE.r, BRAND_BLUE.g, BRAND_BLUE.b);
   doc.setLineWidth(0.6);
   doc.line(margin, y, margin + 25, y);
   y += 7;
@@ -1164,7 +1164,7 @@ export async function generateReceiptPDF(receipt: {
     "Balance Outstanding:",
     outstanding,
     true,
-    outstanding > 0 ? BRAND_RED : {r:34,g:150,b:80}
+    outstanding > 0 ? BRAND_BLUE : {r:34,g:150,b:80}
   );
 
   y = balY + 8;
@@ -1200,7 +1200,7 @@ export async function generateReceiptPDF(receipt: {
   y = Math.max(y + 15, 235);
 
   // Signature line
-  doc.setDrawColor(BRAND_RED.r, BRAND_RED.g, BRAND_RED.b);
+  doc.setDrawColor(BRAND_BLUE.r, BRAND_BLUE.g, BRAND_BLUE.b);
   doc.setLineWidth(0.5);
   doc.line(margin, y, margin + 55, y);
   
