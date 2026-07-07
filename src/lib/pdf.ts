@@ -351,31 +351,33 @@ function addLetterhead(doc: jsPDF, logoBase64: string | null, branding: Branding
   doc.rect(0, 0, pageW, 1.5, "F");
 
   // Logo
-  if (logoBase64) {
-    try {
-      const props = doc.getImageProperties(logoBase64);
-      const imgW = props.width;
-      const imgH = props.height;
-      const ratio = imgW / imgH;
-      
-      let finalW = 45;
-      let finalH = finalW / ratio;
-      
-      if (finalH > 18) {
-        finalH = 18;
-        finalW = finalH * ratio;
+  if (branding !== "CreativeMark") {
+    if (logoBase64) {
+      try {
+        const props = doc.getImageProperties(logoBase64);
+        const imgW = props.width;
+        const imgH = props.height;
+        const ratio = imgW / imgH;
+        
+        let finalW = 45;
+        let finalH = finalW / ratio;
+        
+        if (finalH > 18) {
+          finalH = 18;
+          finalW = finalH * ratio;
+        }
+        
+        const yPos = 6 + (18 - finalH) / 2;
+        doc.addImage(logoBase64, props.fileType || "JPEG", 15, yPos, finalW, finalH, undefined, 'FAST');
+      } catch (e) {
+        doc.addImage(logoBase64, "JPEG", 15, 8, 35, 12, undefined, 'FAST');
       }
-      
-      const yPos = 6 + (18 - finalH) / 2;
-      doc.addImage(logoBase64, props.fileType || "JPEG", 15, yPos, finalW, finalH, undefined, 'FAST');
-    } catch (e) {
-      doc.addImage(logoBase64, "JPEG", 15, 8, 35, 12, undefined, 'FAST');
+    } else {
+      doc.setTextColor(accent.r, accent.g, accent.b);
+      doc.setFontSize(22);
+      doc.setFont("helvetica", "bold");
+      doc.text(company.name, 15, 20);
     }
-  } else {
-    doc.setTextColor(accent.r, accent.g, accent.b);
-    doc.setFontSize(22);
-    doc.setFont("helvetica", "bold");
-    doc.text(company.name, 15, 20);
   }
 
   // Right side: Company details
@@ -709,7 +711,8 @@ export async function generateQuotationPDF(q: any, branding: BrandingOption = "B
       }
     }
 
-    y += bankBoxHeight + 6;
+    const finalBoxHeight = includeQR ? Math.max(bankBoxHeight, 58) : bankBoxHeight;
+    y += finalBoxHeight + 6;
   } else if (includeQR) {
     // If it's a quotation but QR code is requested, draw the QR box on the right
     const qrAmount = q.grandTotal || q.grand_total || q.total || 0;
