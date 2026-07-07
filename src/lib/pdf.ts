@@ -681,28 +681,31 @@ export async function generateQuotationPDF(q: any, branding: BrandingOption = "B
       if (qrBase64) {
         const qrX = 135;
         const qrW = pageW - qrX - 12; // 210 - 135 - 12 = 63
+        const qrBoxH = Math.max(bankBoxHeight, 58); // ensure enough height for QR + text
         doc.setFillColor(245, 247, 250);
-        doc.roundedRect(qrX, y, qrW, bankBoxHeight, 2, 2, "F");
+        doc.roundedRect(qrX, y, qrW, qrBoxH, 2, 2, "F");
         doc.setDrawColor(220, 220, 220);
-        doc.roundedRect(qrX, y, qrW, bankBoxHeight, 2, 2, "S");
+        doc.roundedRect(qrX, y, qrW, qrBoxH, 2, 2, "S");
 
+        // Title
         doc.setFontSize(8);
         doc.setFont("helvetica", "bold");
         doc.setTextColor(accent.r, accent.g, accent.b);
-        doc.text("SCAN TO PAY", qrX + qrW / 2, y + 6, { align: "center" });
+        doc.text("SCAN TO PAY", qrX + qrW / 2, y + 7, { align: "center" });
 
-        // Fit QR code inside the box height
-        const qrSize = Math.min(30, bankBoxHeight - 14);
+        // QR image — placed below the title with spacing
+        const qrSize = Math.min(32, qrBoxH - 24);
         const qrImageX = qrX + (qrW - qrSize) / 2;
-        const qrImageY = y + 8;
+        const qrImageY = y + 11;
         doc.addImage(qrBase64, "PNG", qrImageX, qrImageY, qrSize, qrSize);
 
-        doc.setFontSize(6.5);
+        // UPI text — placed below the QR image
+        doc.setFontSize(6);
         doc.setFont("helvetica", "normal");
         doc.setTextColor(BRAND_GRAY.r, BRAND_GRAY.g, BRAND_GRAY.b);
-        doc.text(`UPI ID: ${company.upiId}`, qrX + qrW / 2, y + bankBoxHeight - 6, { align: "center" });
+        doc.text(`UPI ID: ${company.upiId}`, qrX + qrW / 2, qrImageY + qrSize + 4, { align: "center" });
         doc.setFontSize(5.5);
-        doc.text("Scan with any UPI app", qrX + qrW / 2, y + bankBoxHeight - 2, { align: "center" });
+        doc.text("Scan with any UPI app", qrX + qrW / 2, qrImageY + qrSize + 8, { align: "center" });
       }
     }
 
@@ -712,7 +715,7 @@ export async function generateQuotationPDF(q: any, branding: BrandingOption = "B
     const qrAmount = q.grandTotal || q.grand_total || q.total || 0;
     const qrBase64 = await generateUPIQR(company.upiId, company.upiName, qrAmount > 0 ? qrAmount : undefined);
     if (qrBase64) {
-      const qrBoxHeight = 44;
+      const qrBoxHeight = 58;
       const pageH = doc.internal.pageSize.getHeight();
       if (y + qrBoxHeight + 45 > pageH) {
         addFooter(doc, doc.getNumberOfPages(), branding);
@@ -728,22 +731,25 @@ export async function generateQuotationPDF(q: any, branding: BrandingOption = "B
       doc.setDrawColor(220, 220, 220);
       doc.roundedRect(qrX, y, qrW, qrBoxHeight, 2, 2, "S");
 
+      // Title
       doc.setFontSize(8);
       doc.setFont("helvetica", "bold");
       doc.setTextColor(accent.r, accent.g, accent.b);
-      doc.text("SCAN TO PAY", qrX + qrW / 2, y + 6, { align: "center" });
+      doc.text("SCAN TO PAY", qrX + qrW / 2, y + 7, { align: "center" });
 
-      const qrSize = 24;
+      // QR image — below title with spacing
+      const qrSize = 32;
       const qrImageX = qrX + (qrW - qrSize) / 2;
-      const qrImageY = y + 8;
+      const qrImageY = y + 11;
       doc.addImage(qrBase64, "PNG", qrImageX, qrImageY, qrSize, qrSize);
 
-      doc.setFontSize(6.5);
+      // UPI text — below QR image
+      doc.setFontSize(6);
       doc.setFont("helvetica", "normal");
       doc.setTextColor(BRAND_GRAY.r, BRAND_GRAY.g, BRAND_GRAY.b);
-      doc.text(`UPI ID: ${company.upiId}`, qrX + qrW / 2, y + qrBoxHeight - 6, { align: "center" });
+      doc.text(`UPI ID: ${company.upiId}`, qrX + qrW / 2, qrImageY + qrSize + 4, { align: "center" });
       doc.setFontSize(5.5);
-      doc.text("Scan with any UPI app", qrX + qrW / 2, y + qrBoxHeight - 2, { align: "center" });
+      doc.text("Scan with any UPI app", qrX + qrW / 2, qrImageY + qrSize + 8, { align: "center" });
 
       y += qrBoxHeight + 6;
     }
