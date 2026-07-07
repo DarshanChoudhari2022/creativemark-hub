@@ -302,10 +302,10 @@ const logoCache: Partial<Record<BrandingOption, string | null>> = {};
 async function loadLogoForBrand(branding: BrandingOption): Promise<string | null> {
   if (logoCache[branding] !== undefined) return logoCache[branding] as string | null;
 
-  // BracketDex tries its own assets first; CreativeMark looks for creativemark-specific assets.
+  // BracketDex tries its own assets; CreativeMark only looks for CreativeMark-specific assets to avoid fallbacks.
   const logoPaths =
     branding === "CreativeMark"
-      ? ["/cm-logo.png", "/cm-logo.jpeg", "/logo-brand.png", "/logo-full.png", "/logo.jpeg"]
+      ? ["/cm-logo.png", "/cm-logo.jpeg"]
       : ["/logo-brand.png", "/logo-full.png", "/logo.jpeg"];
 
   for (const path of logoPaths) {
@@ -637,17 +637,19 @@ export async function generateQuotationPDF(q: any, branding: BrandingOption = "B
 
     // Check if bank box fits on current page, else add a new page
     const pageH = doc.internal.pageSize.getHeight();
-    if (y + bankBoxHeight + 60 > pageH) {
+    if (y + bankBoxHeight + 45 > pageH) {
       addFooter(doc, doc.getNumberOfPages(), branding);
       doc.addPage();
       addLetterhead(doc, logoBase64, branding);
       y = 42;
     }
 
+    const bankBoxWidth = includeQR ? 112 : pageW - 24;
+
     doc.setFillColor(245, 247, 250);
-    doc.roundedRect(12, y, pageW - 24, bankBoxHeight, 2, 2, "F");
+    doc.roundedRect(12, y, bankBoxWidth, bankBoxHeight, 2, 2, "F");
     doc.setDrawColor(220, 220, 220);
-    doc.roundedRect(12, y, pageW - 24, bankBoxHeight, 2, 2, "S");
+    doc.roundedRect(12, y, bankBoxWidth, bankBoxHeight, 2, 2, "S");
     doc.setFontSize(8);
     doc.setFont("helvetica", "bold");
     doc.setTextColor(accent.r, accent.g, accent.b);
@@ -667,16 +669,89 @@ export async function generateQuotationPDF(q: any, branding: BrandingOption = "B
         doc.text(`UPI: ${q.upiId}`, 16, bY);
       }
     } else {
-      doc.text("Account Name: ______________________________    Bank: ______________________________", 16, y + bankPaddingTop + 3);
-      doc.text("A/C No: ______________________________    IFSC: ______________________________", 16, y + bankPaddingTop + 3 + bankLineHeight);
+      doc.text("Account Name: ______________________________", 16, y + bankPaddingTop + 3);
+      doc.text("A/C No: ______________________________", 16, y + bankPaddingTop + 3 + bankLineHeight);
       doc.text("UPI: ______________________________", 16, y + bankPaddingTop + 3 + bankLineHeight * 2);
     }
+
+    // Draw QR Code next to bank details
+    if (includeQR) {
+      const qrAmount = q.grandTotal || q.grand_total || q.total || 0;
+      const qrBase64 = await generateUPIQR(company.upiId, company.upiName, qrAmount > 0 ? qrAmount : undefined);
+      if (qrBase64) {
+        const qrX = 135;
+        const qrW = pageW - qrX - 12; // 210 - 135 - 12 = 63
+        doc.setFillColor(245, 247, 250);
+        doc.roundedRect(qrX, y, qrW, bankBoxHeight, 2, 2, "F");
+        doc.setDrawColor(220, 220, 220);
+        doc.roundedRect(qrX, y, qrW, bankBoxHeight, 2, 2, "S");
+
+        doc.setFontSize(8);
+        doc.setFont("helvetica", "bold");
+        doc.setTextColor(accent.r, accent.g, accent.b);
+        doc.text("SCAN TO PAY", qrX + qrW / 2, y + 6, { align: "center" });
+
+        // Fit QR code inside the box height
+        const qrSize = Math.min(30, bankBoxHeight - 14);
+        const qrImageX = qrX + (qrW - qrSize) / 2;
+        const qrImageY = y + 8;
+        doc.addImage(qrBase64, "PNG", qrImageX, qrImageY, qrSize, qrSize);
+
+        doc.setFontSize(6.5);
+        doc.setFont("helvetica", "normal");
+        doc.setTextColor(BRAND_GRAY.r, BRAND_GRAY.g, BRAND_GRAY.b);
+        doc.text(`UPI ID: ${company.upiId}`, qrX + qrW / 2, y + bankBoxHeight - 6, { align: "center" });
+        doc.setFontSize(5.5);
+        doc.text("Scan with any UPI app", qrX + qrW / 2, y + bankBoxHeight - 2, { align: "center" });
+      }
+    }
+
     y += bankBoxHeight + 6;
+  } else if (includeQR) {
+    // If it's a quotation but QR code is requested, draw the QR box on the right
+    const qrAmount = q.grandTotal || q.grand_total || q.total || 0;
+    const qrBase64 = await generateUPIQR(company.upiId, company.upiName, qrAmount > 0 ? qrAmount : undefined);
+    if (qrBase64) {
+      const qrBoxHeight = 44;
+      const pageH = doc.internal.pageSize.getHeight();
+      if (y + qrBoxHeight + 45 > pageH) {
+        addFooter(doc, doc.getNumberOfPages(), branding);
+        doc.addPage();
+        addLetterhead(doc, logoBase64, branding);
+        y = 42;
+      }
+
+      const qrX = 135;
+      const qrW = pageW - qrX - 12; // 63
+      doc.setFillColor(245, 247, 250);
+      doc.roundedRect(qrX, y, qrW, qrBoxHeight, 2, 2, "F");
+      doc.setDrawColor(220, 220, 220);
+      doc.roundedRect(qrX, y, qrW, qrBoxHeight, 2, 2, "S");
+
+      doc.setFontSize(8);
+      doc.setFont("helvetica", "bold");
+      doc.setTextColor(accent.r, accent.g, accent.b);
+      doc.text("SCAN TO PAY", qrX + qrW / 2, y + 6, { align: "center" });
+
+      const qrSize = 24;
+      const qrImageX = qrX + (qrW - qrSize) / 2;
+      const qrImageY = y + 8;
+      doc.addImage(qrBase64, "PNG", qrImageX, qrImageY, qrSize, qrSize);
+
+      doc.setFontSize(6.5);
+      doc.setFont("helvetica", "normal");
+      doc.setTextColor(BRAND_GRAY.r, BRAND_GRAY.g, BRAND_GRAY.b);
+      doc.text(`UPI ID: ${company.upiId}`, qrX + qrW / 2, y + qrBoxHeight - 6, { align: "center" });
+      doc.setFontSize(5.5);
+      doc.text("Scan with any UPI app", qrX + qrW / 2, y + qrBoxHeight - 2, { align: "center" });
+
+      y += qrBoxHeight + 6;
+    }
   }
 
   // Check if terms fit on current page — if not, add a new page
   const pageH = doc.internal.pageSize.getHeight();
-  if (y + 50 > pageH) {
+  if (y + 40 > pageH) {
     addFooter(doc, doc.getNumberOfPages(), branding);
     doc.addPage();
     addLetterhead(doc, logoBase64, branding);
@@ -705,51 +780,16 @@ export async function generateQuotationPDF(q: any, branding: BrandingOption = "B
     y += termLines.length * 3.5 + 1;
   });
 
-  // ── Optional UPI QR Code ──
-  if (includeQR) {
-    const qrAmount = q.grandTotal || q.grand_total || q.total || 0;
-    const qrBase64 = await generateUPIQR(company.upiId, company.upiName, qrAmount > 0 ? qrAmount : undefined);
-    if (qrBase64) {
-      const qrBlockHeight = 65;
-      if (y + qrBlockHeight > pageH - 35) {
-        addFooter(doc, doc.getNumberOfPages(), branding);
-        doc.addPage();
-        addLetterhead(doc, logoBase64, branding);
-        y = 42;
-      }
-
-      y += 4;
-      doc.setFontSize(9);
-      doc.setFont("helvetica", "bold");
-      doc.setTextColor(accent.r, accent.g, accent.b);
-      doc.text("Scan to Pay", pageW / 2, y, { align: "center" });
-      y += 3;
-
-      const qrSize = 42;
-      const qrX = (pageW - qrSize) / 2;
-      doc.addImage(qrBase64, "PNG", qrX, y, qrSize, qrSize);
-      y += qrSize + 4;
-
-      doc.setFontSize(7);
-      doc.setFont("helvetica", "normal");
-      doc.setTextColor(BRAND_GRAY.r, BRAND_GRAY.g, BRAND_GRAY.b);
-      doc.text(`UPI ID: ${company.upiId}`, pageW / 2, y, { align: "center" });
-      y += 4;
-      doc.text("Scan to pay with any UPI app", pageW / 2, y, { align: "center" });
-      y += 6;
-    }
-  }
-
   // ── Computer Generated Notice (replaces Authorized Signatory) ──
   const noticeBlockHeight = 12;
-  if (y + noticeBlockHeight > pageH - 35) {
+  if (y + noticeBlockHeight > pageH - 30) {
     addFooter(doc, doc.getNumberOfPages(), branding);
     doc.addPage();
     addLetterhead(doc, logoBase64, branding);
     y = 42;
   }
 
-  y = Math.max(y + 4, Math.min(260, pageH - 45));
+  y = Math.max(y + 4, Math.min(265, pageH - 40));
   doc.setDrawColor(220, 220, 220);
   doc.setLineWidth(0.2);
   doc.line(15, y, pageW - 15, y);
