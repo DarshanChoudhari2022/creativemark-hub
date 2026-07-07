@@ -312,6 +312,8 @@ async function loadLogoForBrand(branding: BrandingOption): Promise<string | null
     try {
       const resp = await fetch(path);
       if (!resp.ok) continue;
+      const contentType = resp.headers.get("content-type") || "";
+      if (!contentType.startsWith("image/")) continue;
       const blob = await resp.blob();
       return new Promise((resolve) => {
         const reader = new FileReader();
