@@ -81,7 +81,7 @@ export default function Signup() {
         <div className="flex flex-col items-center mb-6 gap-2 text-center">
           <div className="h-32 w-32 mb-2 flex items-center justify-center">
             <img 
-              src="/logo-brand.png" 
+              src="/logo-icon.png" 
               alt="BracketDex" 
               className="w-full h-full object-contain animate-in zoom-in-50 duration-700" 
             />

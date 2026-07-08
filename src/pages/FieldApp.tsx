@@ -948,7 +948,7 @@ function FieldLogin() {
       <div className="flex flex-col items-center mb-10 gap-3">
         <div className="h-32 w-32 rounded-2xl overflow-hidden bg-white flex items-center justify-center shadow-xl shadow-sky-900/30">
           <img
-            src="/logo-brand.png"
+            src="/logo-icon.png"
             alt="BracketDex"
             className="w-full h-full object-contain p-2"
           />

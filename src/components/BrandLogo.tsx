@@ -1,5 +1,6 @@
-const logo = "/logo-brand.png";
+const logo = "/logo-icon.png";
 import { cn } from "@/lib/utils";
+
 
 interface Props {
   collapsed?: boolean;
