@@ -110,7 +110,7 @@ const Clients = () => {
 
       const clientPayments = paymentsByClient.get(c.id) || [];
       const historyPaid = clientPayments.reduce((s: number, p: any) => s + (p.amount || 0), 0);
-      const billsPaid = invoices.reduce((s: number, b: any) => s + (b.amount_paid || 0), 0);
+      const billsPaid = invoices.reduce((s: number, b: any) => s + (b.status === "Paid" ? (b.grand_total || b.total_amount || 0) : (b.amount_paid || 0)), 0);
       const totalPaid = Math.max(historyPaid, billsPaid);
 
       const outstanding = totalBilled > 0 ? Math.max(0, totalBilled - totalPaid) : (c.outstanding || 0);

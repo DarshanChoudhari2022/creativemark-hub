@@ -100,11 +100,11 @@ const Dashboard = () => {
   [quotations]);
 
   const totalReceived = useMemo(() => 
-    allBills.reduce((s, q) => s + (q.amount_paid || 0), 0),
+    allBills.reduce((s, q) => s + (q.status === "Paid" ? (q.grand_total || q.total_amount || 0) : (q.amount_paid || 0)), 0),
   [allBills]);
 
   const totalOutstanding = useMemo(() => 
-    allBills.reduce((s, q) => s + Math.max(0, (q.grand_total || q.total_amount || 0) - (q.amount_paid || 0)), 0),
+    allBills.reduce((s, q) => s + (q.status === "Paid" ? 0 : Math.max(0, (q.grand_total || q.total_amount || 0) - (q.amount_paid || 0))), 0),
   [allBills]);
   
   const totalDistributed = useMemo(() => 

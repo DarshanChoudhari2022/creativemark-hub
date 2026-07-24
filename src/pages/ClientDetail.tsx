@@ -94,7 +94,7 @@ const ClientDetail = () => {
     const computedBilled = invoices.reduce((s: number, b: any) => s + (b.grand_total || b.total_amount || 0), 0);
     const allBilled = billsArr.reduce((s: number, b: any) => s + (b.grand_total || b.total_amount || 0), 0);
     const paidTotalFromHistory = (paymentsRes || []).reduce((s: number, p: any) => s + (p.amount || 0), 0);
-    const paidTotalFromBills = invoices.reduce((s: number, b: any) => s + (b.amount_paid || 0), 0);
+    const paidTotalFromBills = invoices.reduce((s: number, b: any) => s + (b.status === "Paid" ? (b.grand_total || b.total_amount || 0) : (b.amount_paid || 0)), 0);
     const paidTotal = Math.max(paidTotalFromHistory, paidTotalFromBills);
     const finalBilled = computedBilled > 0 ? computedBilled : (allBilled > 0 ? allBilled : (clientData.total_billed || 0));
     const calculatedOutstanding = Math.max(0, finalBilled - paidTotal);
@@ -1025,8 +1025,8 @@ const ClientDetail = () => {
                 <TableBody>
                   {clientInvoices.length > 0 ? clientInvoices.map((bill: any) => {
                     const billTotal = bill.grand_total || bill.total_amount || 0;
-                    const billPaid = bill.amount_paid || 0;
-                    const billPending = Math.max(0, billTotal - billPaid);
+                    const billPaid = bill.status === "Paid" ? billTotal : (bill.amount_paid || 0);
+                    const billPending = bill.status === "Paid" ? 0 : Math.max(0, billTotal - billPaid);
                     return (
                       <TableRow key={bill.id}>
                         <TableCell className="font-mono font-semibold text-sm">{bill.quote_number || bill.quotation_number || "—"}</TableCell>

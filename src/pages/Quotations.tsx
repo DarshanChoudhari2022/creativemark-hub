@@ -411,14 +411,39 @@ const Quotations = () => {
   };
 
   const updateStatus = async (q: any, newStatus: string) => {
-    const { error } = await supabase.from("quotations").update({ status: newStatus }).eq("id", q.id);
+    const totalAmt = q.grand_total || q.total_amount || 0;
+    const updatePayload: any = { status: newStatus };
+    if (newStatus === "Paid" && (q.amount_paid || 0) < totalAmt) {
+      updatePayload.amount_paid = totalAmt;
+    }
+
+    const { error } = await supabase.from("quotations").update(updatePayload).eq("id", q.id);
     if (error) { toast.error("Failed: " + error.message); return; }
-    setQuotations(prev => prev.map(x => x.id === q.id ? { ...x, status: newStatus } : x));
+    
+    const updatedPaid = updatePayload.amount_paid !== undefined ? updatePayload.amount_paid : (q.amount_paid || 0);
+    setQuotations(prev => prev.map(x => x.id === q.id ? { ...x, status: newStatus, amount_paid: updatedPaid } : x));
+    
+    // Sync client total_billed & outstanding
+    if (q.client_id) {
+      const { data: allClientBills } = await supabase
+        .from("quotations")
+        .select("grand_total, total_amount, is_bill, type, quotation_number, quote_number, amount_paid, status")
+        .eq("client_id", q.client_id);
+      
+      if (allClientBills) {
+        const invoices = allClientBills.filter((b: any) => (b.is_bill || b.type === "Bill" || (b.quotation_number || b.quote_number || "").startsWith("BL-")) && b.status !== "Cancelled" && b.status !== "Draft");
+        const totalBilled = invoices.reduce((s: number, b: any) => s + (b.grand_total || b.total_amount || 0), 0);
+        const totalPaid = invoices.reduce((s: number, b: any) => s + (b.status === "Paid" ? (b.grand_total || b.total_amount || 0) : (b.amount_paid || 0)), 0);
+        const outstanding = Math.max(0, totalBilled - totalPaid);
+        await supabase.from("clients").update({ total_billed: totalBilled, outstanding, payment_status: outstanding <= 0 ? "Paid" : "Overdue" }).eq("id", q.client_id);
+      }
+    }
+
     toast.success(`Status updated to ${newStatus}`, {
       action: newStatus === "Paid" ? {
         label: "Send Receipt",
         onClick: () => {
-          const msg = WHATSAPP_TEMPLATES.PAYMENT_RECEIVED(q.client_name, q.quote_number, formatINR(q.grand_total || 0));
+          const msg = WHATSAPP_TEMPLATES.PAYMENT_RECEIVED(q.client_name, q.quote_number, formatINR(totalAmt));
           window.open(waLink(q.client_phone, msg), "_blank");
         }
       } : undefined
@@ -429,7 +454,7 @@ const Quotations = () => {
       if (newStatus === "Approved") {
         await supabase.from("leads").update({ 
           quotation_status: "Accepted",
-          stage: "Negotiation" // Move to negotiation once quote is approved
+          stage: "Negotiation"
         }).eq("id", q.lead_id);
       } else if (newStatus === "Sent") {
         await supabase.from("leads").update({ 
@@ -1028,23 +1053,28 @@ const Quotations = () => {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {filtered.map((q) => (
-              <TableRow key={q.id}>
-                <TableCell><Badge variant="outline" className="text-[10px]">{q.type}</Badge></TableCell>
-                <TableCell className="font-mono font-semibold">{q.quote_number}</TableCell>
-                <TableCell className="font-semibold"><Masked>{q.client_name}</Masked> {q.lead_id ? <span className="text-[10px] text-muted-foreground ml-1">(Lead)</span> : ""}</TableCell>
-                <TableCell className="text-sm text-muted-foreground font-mono">{q.date ? formatDateDDMMYYYY(new Date(q.date)) : ""}</TableCell>
-                <TableCell className="text-sm text-muted-foreground font-mono">
-                  <Input
-                    type="date"
-                    className="h-7 w-[120px] text-xs font-mono border-0 bg-transparent hover:bg-muted/40 focus:bg-white px-1"
-                    value={q.due_date || q.valid_until || ""}
-                    onChange={(e) => updateDueDate(q, e.target.value)}
-                  />
-                </TableCell>
-                <TableCell className="text-right font-bold"><Masked placeholder="₹•••••">{formatINR(q.grand_total || 0)}</Masked></TableCell>
-                <TableCell className="text-right text-green-600 font-semibold text-sm"><Masked placeholder="₹•••••">{q.type === "Bill" && (q.amount_paid || 0) > 0 ? formatINR(q.amount_paid) : "—"}</Masked></TableCell>
-                <TableCell className={`text-right font-bold text-sm ${q.type === "Bill" && (q.grand_total || 0) - (q.amount_paid || 0) > 0 ? "text-primary" : ""}`}><Masked placeholder="₹•••••">{q.type === "Bill" ? formatINR((q.grand_total || 0) - (q.amount_paid || 0)) : "—"}</Masked></TableCell>
+            {filtered.map((q) => {
+              const totalAmt = q.grand_total || q.total_amount || 0;
+              const isPaidStatus = q.status === "Paid";
+              const paidAmt = isPaidStatus ? totalAmt : (q.amount_paid || 0);
+              const balanceAmt = isPaidStatus ? 0 : Math.max(0, totalAmt - paidAmt);
+              return (
+                <TableRow key={q.id}>
+                  <TableCell><Badge variant="outline" className="text-[10px]">{q.type}</Badge></TableCell>
+                  <TableCell className="font-mono font-semibold">{q.quote_number}</TableCell>
+                  <TableCell className="font-semibold"><Masked>{q.client_name}</Masked> {q.lead_id ? <span className="text-[10px] text-muted-foreground ml-1">(Lead)</span> : ""}</TableCell>
+                  <TableCell className="text-sm text-muted-foreground font-mono">{q.date ? formatDateDDMMYYYY(new Date(q.date)) : ""}</TableCell>
+                  <TableCell className="text-sm text-muted-foreground font-mono">
+                    <Input
+                      type="date"
+                      className="h-7 w-[120px] text-xs font-mono border-0 bg-transparent hover:bg-muted/40 focus:bg-white px-1"
+                      value={q.due_date || q.valid_until || ""}
+                      onChange={(e) => updateDueDate(q, e.target.value)}
+                    />
+                  </TableCell>
+                  <TableCell className="text-right font-bold"><Masked placeholder="₹•••••">{formatINR(totalAmt)}</Masked></TableCell>
+                  <TableCell className="text-right text-green-600 font-semibold text-sm"><Masked placeholder="₹•••••">{q.type === "Bill" && paidAmt > 0 ? formatINR(paidAmt) : "—"}</Masked></TableCell>
+                  <TableCell className={`text-right font-bold text-sm ${q.type === "Bill" && balanceAmt > 0 ? "text-primary" : ""}`}><Masked placeholder="₹•••••">{q.type === "Bill" ? formatINR(balanceAmt) : "—"}</Masked></TableCell>
                 <TableCell className="text-sm">
                   {q.received_by_name ? (
                     <div className="flex items-center gap-1.5">
@@ -1100,7 +1130,8 @@ const Quotations = () => {
                     </div>
                 </TableCell>
               </TableRow>
-            ))}
+            );
+            })}
             {filtered.length === 0 && (
                <TableRow><TableCell colSpan={11} className="text-center py-8 text-muted-foreground">No documents found — create your first quotation</TableCell></TableRow>
             )}
