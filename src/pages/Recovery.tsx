@@ -153,7 +153,8 @@ const Recovery = () => {
         const epInv = (ep.invoice_no || "").replace(/[\s\-_]/g, "").toLowerCase();
         const matchInv = normInv && epInv ? epInv === normInv : true;
         const matchAmt = Math.abs(Number(ep.amount) - Number(amount)) < 0.01;
-        const matchDate = ep.date === todayDate;
+        const epDateFormatted = (ep.date || "").slice(0, 10);
+        const matchDate = epDateFormatted === todayDate.slice(0, 10);
         return matchInv && matchAmt && matchDate;
       });
       if (!isDup) {

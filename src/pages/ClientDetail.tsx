@@ -281,7 +281,9 @@ const ClientDetail = () => {
         const epInv = (ep.invoice_no || "").replace(/[\s\-_]/g, "").toLowerCase();
         const matchInv = normInv && epInv ? epInv === normInv : true;
         const matchAmount = Math.abs(Number(ep.amount) - Number(payForm.amount)) < 0.01;
-        const matchDate = ep.date === payForm.date;
+        const epDateFormatted = (ep.date || "").slice(0, 10);
+        const formDateFormatted = (payForm.date || "").slice(0, 10);
+        const matchDate = epDateFormatted === formDateFormatted;
         return matchInv && matchAmount && matchDate;
       });
 

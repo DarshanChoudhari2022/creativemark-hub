@@ -99,14 +99,6 @@ const Dashboard = () => {
     quotations.filter(q => (q.type === "Bill" || q.is_bill || (q.quotation_number || q.quote_number || "").startsWith("BL-")) && q.status !== "Cancelled" && q.status !== "Draft"),
   [quotations]);
 
-  const totalReceived = useMemo(() => 
-    allBills.reduce((s, q) => s + (q.status === "Paid" ? (q.grand_total || q.total_amount || 0) : (q.amount_paid || 0)), 0),
-  [allBills]);
-
-  const totalOutstanding = useMemo(() => 
-    allBills.reduce((s, q) => s + (q.status === "Paid" ? 0 : Math.max(0, (q.grand_total || q.total_amount || 0) - (q.amount_paid || 0))), 0),
-  [allBills]);
-  
   const totalDistributed = useMemo(() => 
     expenses.filter(e => e.category === 'Salary').reduce((s, e) => s + (e.amount || 0), 0), 
   [expenses]);
@@ -345,6 +337,7 @@ const Dashboard = () => {
   const normKey = (str?: string) => (str || "").replace(/[\s\-_]/g, "").toLowerCase();
 
   // ── Payment Breakdown for Amount Received — normalized invoice matching & strict deduplication ──
+  // ── Payment Breakdown for Amount Received — normalized invoice matching & strict deduplication ──
   const paymentTransactions = useMemo(() => {
     const clientMap = new Map<string, string>();
     (clients || []).forEach((c: any) => {
@@ -372,15 +365,13 @@ const Dashboard = () => {
 
         if (history && history.length > 0) {
           history.forEach(p => {
-            // Deduplicate by explicit payment ID or signature (client + amount + date)
-            const sig = p.id 
-              ? `p-${p.id}` 
-              : `${normKey(q.client_id || q.client_name)}-${p.amount}-${p.date || q.date}`;
+            const pDate = (p.date || p.created_at || q.date || "").slice(0, 10);
+            const sig = `${normKey(q.client_id || q.client_name)}-${invNum}-${Number(p.amount)}-${pDate}`;
             
             if (!seenSignatures.has(sig)) {
               seenSignatures.add(sig);
               txns.push({
-                id: sig,
+                id: p.id || sig,
                 paymentHistoryId: p.id || null,
                 quotationId: q.id,
                 date: p.date || p.created_at || q.date || "",
@@ -395,11 +386,12 @@ const Dashboard = () => {
             }
           });
         } else {
-          const sig = `q-${q.id}`;
+          const qDate = (q.received_at || q.date || q.created_at || "").slice(0, 10);
+          const sig = `${normKey(q.client_id || q.client_name)}-${invNum}-${paid}-${qDate}`;
           if (!seenSignatures.has(sig)) {
             seenSignatures.add(sig);
             txns.push({
-              id: sig,
+              id: `q-${q.id}`,
               paymentHistoryId: null,
               quotationId: q.id,
               date: q.received_at || q.date || q.created_at || "",
@@ -416,8 +408,42 @@ const Dashboard = () => {
       }
     });
 
+    // Also include any standalone payments in payment_history that were not matched to any bill above
+    (payments || []).forEach((p: any) => {
+      const pAmt = Number(p.amount || 0);
+      if (pAmt > 0) {
+        const pDate = (p.date || p.created_at || "").slice(0, 10);
+        const pInv = normKey(p.invoice_no);
+        const sig = `${normKey(p.client_id)}-${pInv}-${pAmt}-${pDate}`;
+        if (!seenSignatures.has(sig)) {
+          seenSignatures.add(sig);
+          txns.push({
+            id: p.id || sig,
+            paymentHistoryId: p.id,
+            quotationId: null,
+            date: p.date || p.created_at || "",
+            clientName: clientMap.get(p.client_id) || p.client_name || "Client",
+            invoiceNo: p.invoice_no || "Payment Record",
+            amount: pAmt,
+            paymentMode: p.payment_mode || p.paymentMode || "Cash",
+            transactionId: p.transaction_id || "",
+            chequeNo: p.cheque_no || "",
+            notes: p.notes || "Client payment",
+          });
+        }
+      }
+    });
+
     return txns.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
   }, [allBills, payments, clients]);
+
+  const totalReceived = useMemo(() => 
+    paymentTransactions.reduce((s, t) => s + t.amount, 0),
+  [paymentTransactions]);
+
+  const totalOutstanding = useMemo(() => 
+    allBills.reduce((s, q) => s + (q.status === "Paid" ? 0 : Math.max(0, (q.grand_total || q.total_amount || 0) - (q.amount_paid || 0))), 0),
+  [allBills]);
 
   const filteredTransactions = useMemo(() => {
     return paymentTransactions.filter(t => {

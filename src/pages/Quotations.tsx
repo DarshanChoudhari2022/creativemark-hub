@@ -59,6 +59,7 @@ const Quotations = () => {
   const [payBillOpen, setPayBillOpen] = useState(false);
   const [payBillTarget, setPayBillTarget] = useState<any | null>(null);
   const [billPayForm, setBillPayForm] = useState({ amount: 0, date: "", paymentMode: "UPI", chequeNo: "", transactionId: "", notes: "", receivedByName: "" });
+  const [paySaving, setPaySaving] = useState(false);
 
   // Bill distribution dialog
   const [distBillOpen, setDistBillOpen] = useState(false);
@@ -622,102 +623,110 @@ const Quotations = () => {
   const handleRecordBillPayment = async () => {
     if (!payBillTarget || !billPayForm.amount || !billPayForm.date) { toast.error("Amount and date required"); return; }
     if (!billPayForm.receivedByName.trim()) { toast.error("Please enter who received the payment"); return; }
+    if (paySaving) return;
 
-    const billTotal = payBillTarget.grand_total || payBillTarget.total_amount || 0;
-    const currentPaid = payBillTarget.amount_paid || 0;
-    const newPaid = currentPaid + Number(billPayForm.amount);
-    const newStatus = newPaid >= billTotal ? "Paid" : "Partial";
+    setPaySaving(true);
+    try {
+      const billTotal = payBillTarget.grand_total || payBillTarget.total_amount || 0;
+      const currentPaid = payBillTarget.amount_paid || 0;
+      const newPaid = currentPaid + Number(billPayForm.amount);
+      const newStatus = newPaid >= billTotal ? "Paid" : "Partial";
 
-    // 1. Update quotation's amount_paid, status, and received-by tracking
-    const { error: qErr } = await supabase.from("quotations").update({
-      amount_paid: newPaid,
-      status: newStatus,
-      received_by_id: user?.id || null,
-      received_by_name: billPayForm.receivedByName.trim(),
-      received_at: new Date().toISOString(),
-    }).eq("id", payBillTarget.id);
-    if (qErr) { toast.error("Failed to update bill: " + qErr.message); return; }
+      // 1. Update quotation's amount_paid, status, and received-by tracking
+      const { error: qErr } = await supabase.from("quotations").update({
+        amount_paid: newPaid,
+        status: newStatus,
+        received_by_id: user?.id || null,
+        received_by_name: billPayForm.receivedByName.trim(),
+        received_at: new Date().toISOString(),
+      }).eq("id", payBillTarget.id);
+      if (qErr) { toast.error("Failed to update bill: " + qErr.message); return; }
 
-    // Auto-create a work log for the receiving employee so their earnings are tracked
-    const receiverEmp = allEmployees.find(e => e.name === billPayForm.receivedByName.trim());
-    if (receiverEmp) {
-      await supabase.from("work_logs").insert({
-        employee_id: receiverEmp.id,
-        date: billPayForm.date,
-        client_id: payBillTarget.client_id || null,
-        work_type: "Payment Collection",
-        location: "Field",
-        hours: 0,
-        amount: Number(billPayForm.amount),
-        notes: `Collected payment for bill ${payBillTarget.quote_number}`,
-      });
-    }
-
-    // 2. Insert into payment_history so ClientDetail stays in sync (preventing duplicate recordings)
-    if (payBillTarget.client_id) {
-      const invNo = payBillTarget.quote_number || payBillTarget.quotation_number || "";
-      const normInv = invNo.replace(/[\s\-_]/g, "").toLowerCase();
-
-      const { data: existingPayments } = await supabase
-        .from("payment_history")
-        .select("id, amount, date, invoice_no")
-        .eq("client_id", payBillTarget.client_id);
-
-      const isDuplicate = (existingPayments || []).some((ep: any) => {
-        const epInv = (ep.invoice_no || "").replace(/[\s\-_]/g, "").toLowerCase();
-        const matchInv = normInv && epInv ? epInv === normInv : true;
-        const matchAmount = Math.abs(Number(ep.amount) - Number(billPayForm.amount)) < 0.01;
-        const matchDate = ep.date === billPayForm.date;
-        return matchInv && matchAmount && matchDate;
-      });
-
-      if (!isDuplicate) {
-        await supabase.from("payment_history").insert({
-          client_id: payBillTarget.client_id,
-          invoice_no: invNo,
+      // Auto-create a work log for the receiving employee so their earnings are tracked
+      const receiverEmp = allEmployees.find(e => e.name === billPayForm.receivedByName.trim());
+      if (receiverEmp) {
+        await supabase.from("work_logs").insert({
+          employee_id: receiverEmp.id,
           date: billPayForm.date,
+          client_id: payBillTarget.client_id || null,
+          work_type: "Payment Collection",
+          location: "Field",
+          hours: 0,
           amount: Number(billPayForm.amount),
-          status: "Paid",
-          payment_mode: billPayForm.paymentMode,
-          cheque_no: billPayForm.chequeNo || null,
-          transaction_id: billPayForm.transactionId || null,
-          notes: billPayForm.notes || `Payment against ${invNo}`,
-          received_by_id: user?.id || null,
-          received_by_name: billPayForm.receivedByName.trim(),
+          notes: `Collected payment for bill ${payBillTarget.quote_number}`,
         });
       }
 
-      // 3. Recalculate client total_billed and outstanding directly from all bills (no double entry or drift)
-      const { data: allClientBills } = await supabase
-        .from("quotations")
-        .select("grand_total, total_amount, is_bill, type, quotation_number, quote_number, amount_paid")
-        .eq("client_id", payBillTarget.client_id);
+      // 2. Insert into payment_history so ClientDetail stays in sync (preventing duplicate recordings)
+      if (payBillTarget.client_id) {
+        const invNo = payBillTarget.quote_number || payBillTarget.quotation_number || "";
+        const normInv = invNo.replace(/[\s\-_]/g, "").toLowerCase();
+        const formattedFormDate = (billPayForm.date || "").slice(0, 10);
 
-      const invoices = (allClientBills || []).filter((b: any) => (b.is_bill || b.type === "Bill" || (b.quotation_number || b.quote_number || "").startsWith("BL-")) && b.status !== "Cancelled" && b.status !== "Draft");
-      const totalBilled = invoices.reduce((s: number, b: any) => s + (b.grand_total || b.total_amount || 0), 0);
-      const totalPaid = invoices.reduce((s: number, b: any) => s + (b.amount_paid || 0), 0);
-      const outstanding = Math.max(0, totalBilled - totalPaid);
+        const { data: existingPayments } = await supabase
+          .from("payment_history")
+          .select("id, amount, date, invoice_no")
+          .eq("client_id", payBillTarget.client_id);
 
-      await supabase.from("clients").update({
-        total_billed: totalBilled,
-        outstanding,
-        payment_status: outstanding <= 0 ? "Paid" : "Overdue",
-      }).eq("id", payBillTarget.client_id);
+        const isDuplicate = (existingPayments || []).some((ep: any) => {
+          const epInv = (ep.invoice_no || "").replace(/[\s\-_]/g, "").toLowerCase();
+          const matchInv = normInv && epInv ? epInv === normInv : true;
+          const matchAmount = Math.abs(Number(ep.amount) - Number(billPayForm.amount)) < 0.01;
+          const epDateFormatted = (ep.date || "").slice(0, 10);
+          const matchDate = epDateFormatted === formattedFormDate;
+          return matchInv && matchAmount && matchDate;
+        });
+
+        if (!isDuplicate) {
+          await supabase.from("payment_history").insert({
+            client_id: payBillTarget.client_id,
+            invoice_no: invNo,
+            date: billPayForm.date,
+            amount: Number(billPayForm.amount),
+            status: "Paid",
+            payment_mode: billPayForm.paymentMode,
+            cheque_no: billPayForm.chequeNo || null,
+            transaction_id: billPayForm.transactionId || null,
+            notes: billPayForm.notes || `Payment against ${invNo}`,
+            received_by_id: user?.id || null,
+            received_by_name: billPayForm.receivedByName.trim(),
+          });
+        }
+
+        // 3. Recalculate client total_billed and outstanding directly from all bills (no double entry or drift)
+        const { data: allClientBills } = await supabase
+          .from("quotations")
+          .select("grand_total, total_amount, is_bill, type, quotation_number, quote_number, amount_paid, status")
+          .eq("client_id", payBillTarget.client_id);
+
+        const invoices = (allClientBills || []).filter((b: any) => (b.is_bill || b.type === "Bill" || (b.quotation_number || b.quote_number || "").startsWith("BL-")) && b.status !== "Cancelled" && b.status !== "Draft");
+        const totalBilled = invoices.reduce((s: number, b: any) => s + (b.grand_total || b.total_amount || 0), 0);
+        const totalPaid = invoices.reduce((s: number, b: any) => s + (b.amount_paid || 0), 0);
+        const outstanding = Math.max(0, totalBilled - totalPaid);
+
+        await supabase.from("clients").update({
+          total_billed: totalBilled,
+          outstanding,
+          payment_status: outstanding <= 0 ? "Paid" : "Overdue",
+        }).eq("id", payBillTarget.client_id);
+      }
+
+      // 4. Refresh local quotation state
+      setQuotations(prev => prev.map(x => x.id === payBillTarget.id ? {
+        ...x,
+        amount_paid: newPaid,
+        status: newStatus,
+        received_by_id: user?.id || null,
+        received_by_name: billPayForm.receivedByName.trim(),
+        received_at: new Date().toISOString(),
+      } : x));
+
+      toast.success(`₹${billPayForm.amount} recorded against ${payBillTarget.quote_number} by ${billPayForm.receivedByName}`);
+      setPayBillOpen(false);
+      setPayBillTarget(null);
+    } finally {
+      setPaySaving(false);
     }
-
-    // 4. Refresh local quotation state
-    setQuotations(prev => prev.map(x => x.id === payBillTarget.id ? {
-      ...x,
-      amount_paid: newPaid,
-      status: newStatus,
-      received_by_id: user?.id || null,
-      received_by_name: billPayForm.receivedByName.trim(),
-      received_at: new Date().toISOString(),
-    } : x));
-
-    toast.success(`₹${billPayForm.amount} recorded against ${payBillTarget.quote_number} by ${billPayForm.receivedByName}`);
-    setPayBillOpen(false);
-    setPayBillTarget(null);
   };
 
   if (loading) {

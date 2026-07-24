@@ -127,7 +127,7 @@ const Financials = () => {
 
   // Single source of truth: quotations table (type='Bill' or is_bill or BL- prefix) — exact sum of amount_paid and grand_total
   const allBills = quotations?.filter(q => (q.type === "Bill" || q.is_bill || (q.quotation_number || q.quote_number || "").startsWith("BL-")) && q.status !== "Cancelled" && q.status !== "Draft") || [];
-  const totalRevenue = allBills.reduce((acc, q) => acc + (q.status === "Paid" ? (q.grand_total || q.total_amount || 0) : (q.amount_paid || 0)), 0);
+  const totalRevenue = allBills.reduce((acc, q) => acc + (Number(q.amount_paid) || 0), 0);
 
   const totalBilled = allBills.reduce((acc, q) => acc + (q.grand_total || q.total_amount || 0), 0);
   const totalOutstanding = allBills.reduce((acc, q) => acc + (q.status === "Paid" ? 0 : Math.max(0, (q.grand_total || q.total_amount || 0) - (q.amount_paid || 0))), 0);
