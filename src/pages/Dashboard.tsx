@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from "react";
 import { Card } from "@/components/ui/card";
-import { Users, Target, Wallet, UserCog, Handshake, TrendingUp, Calendar, AlertTriangle, Clock, ArrowUpRight, MessageSquare, Zap, Bell, PiggyBank, Package, ShoppingCart, Search, CheckCircle2 } from "lucide-react";
+import { Users, Target, Wallet, UserCog, Handshake, TrendingUp, Calendar, AlertTriangle, Clock, ArrowUpRight, MessageSquare, Zap, Bell, PiggyBank, Package, ShoppingCart, Search, CheckCircle2, Trash2 } from "lucide-react";
 import { BarChart, Bar, XAxis, YAxis, ResponsiveContainer, Tooltip, PieChart, Pie, Cell, CartesianGrid, AreaChart, Area } from "recharts";
 import { WA_TEMPLATES } from "@/data/recoveries";
 import { formatINR, formatINRCompact, formatDateDDMMYYYY, waLink } from "@/lib/format";
@@ -343,7 +343,7 @@ const Dashboard = () => {
   const { maskAmount } = useMask();
   const kpiIcons = [Wallet, Wallet, Users, Target, AlertTriangle, Handshake];
 
-  // ── Payment Breakdown for Amount Received — strictly synced with allBills ──
+  // ── Payment Breakdown for Amount Received — strictly synced with allBills & deduplicated ──
   const paymentTransactions = useMemo(() => {
     const clientMap = new Map<string, string>();
     (clients || []).forEach((c: any) => {
@@ -361,6 +361,8 @@ const Dashboard = () => {
     });
 
     const txns: any[] = [];
+    const seenTxnIds = new Set<string>();
+
     allBills.forEach((q: any) => {
       const paid = Number(q.amount_paid || 0);
       if (paid > 0) {
@@ -368,30 +370,42 @@ const Dashboard = () => {
         const history = invNum ? payHistoryByInvoice.get(invNum) : null;
         if (history && history.length > 0) {
           history.forEach(p => {
-            txns.push({
-              id: p.id || Math.random().toString(),
-              date: p.date || p.created_at || q.date || "",
-              clientName: clientMap.get(q.client_id) || q.client_name || p.client_name || "Client",
-              invoiceNo: q.quote_number || q.quotation_number || "Bill",
-              amount: Number(p.amount || 0),
-              paymentMode: p.payment_mode || p.paymentMode || "Cash",
-              transactionId: p.transaction_id || "",
-              chequeNo: p.cheque_no || "",
-              notes: p.notes || `Payment against ${q.quote_number || q.quotation_number}`,
-            });
+            const uniqueKey = p.id ? `p-${p.id}` : `q-${q.id}-${p.amount}-${p.date}`;
+            if (!seenTxnIds.has(uniqueKey)) {
+              seenTxnIds.add(uniqueKey);
+              txns.push({
+                id: uniqueKey,
+                paymentHistoryId: p.id || null,
+                quotationId: q.id,
+                date: p.date || p.created_at || q.date || "",
+                clientName: clientMap.get(q.client_id) || q.client_name || p.client_name || "Client",
+                invoiceNo: q.quote_number || q.quotation_number || "Bill",
+                amount: Number(p.amount || 0),
+                paymentMode: p.payment_mode || p.paymentMode || "Cash",
+                transactionId: p.transaction_id || "",
+                chequeNo: p.cheque_no || "",
+                notes: p.notes || `Payment against ${q.quote_number || q.quotation_number}`,
+              });
+            }
           });
         } else {
-          txns.push({
-            id: q.id,
-            date: q.received_at || q.date || q.created_at || "",
-            clientName: clientMap.get(q.client_id) || q.client_name || "Client",
-            invoiceNo: q.quote_number || q.quotation_number || "Bill",
-            amount: paid,
-            paymentMode: q.payment_mode || "Bank/Cash",
-            transactionId: "",
-            chequeNo: "",
-            notes: q.received_by_name ? `Received by ${q.received_by_name}` : `Bill payment against ${q.quote_number || q.quotation_number}`,
-          });
+          const uniqueKey = `q-${q.id}`;
+          if (!seenTxnIds.has(uniqueKey)) {
+            seenTxnIds.add(uniqueKey);
+            txns.push({
+              id: uniqueKey,
+              paymentHistoryId: null,
+              quotationId: q.id,
+              date: q.received_at || q.date || q.created_at || "",
+              clientName: clientMap.get(q.client_id) || q.client_name || "Client",
+              invoiceNo: q.quote_number || q.quotation_number || "Bill",
+              amount: paid,
+              paymentMode: q.payment_mode || "Bank/Cash",
+              transactionId: "",
+              chequeNo: "",
+              notes: q.received_by_name ? `Received by ${q.received_by_name}` : `Bill payment against ${q.quote_number || q.quotation_number}`,
+            });
+          }
         }
       }
     });
@@ -415,6 +429,76 @@ const Dashboard = () => {
   const filteredTotal = useMemo(() => {
     return filteredTransactions.reduce((s, t) => s + t.amount, 0);
   }, [filteredTransactions]);
+
+  const handleDeleteTransaction = async (tx: any) => {
+    if (!window.confirm(`Are you sure you want to delete payment of ${formatINR(tx.amount)} for ${tx.clientName}?`)) return;
+
+    try {
+      if (tx.paymentHistoryId) {
+        const { error: pErr } = await supabase.from("payment_history").delete().eq("id", tx.paymentHistoryId);
+        if (pErr) console.warn("Notice deleting payment_history:", pErr.message);
+        setPayments(prev => prev.filter(p => p.id !== tx.paymentHistoryId));
+      }
+
+      if (tx.quotationId) {
+        const targetQ = quotations.find(q => q.id === tx.quotationId);
+        if (targetQ) {
+          const currentPaid = Number(targetQ.amount_paid || 0);
+          const newPaid = Math.max(0, currentPaid - tx.amount);
+          const billTotal = Number(targetQ.grand_total || targetQ.total_amount || 0);
+          const newStatus = newPaid >= billTotal ? "Paid" : (newPaid > 0 ? "Partial" : "Overdue");
+
+          const { error: qErr } = await supabase.from("quotations").update({
+            amount_paid: newPaid,
+            status: newStatus,
+          }).eq("id", tx.quotationId);
+
+          if (qErr) toast.error("Warning: " + qErr.message);
+
+          setQuotations(prev => prev.map(q => q.id === tx.quotationId ? {
+            ...q,
+            amount_paid: newPaid,
+            status: newStatus
+          } : q));
+
+          if (targetQ.client_id) {
+            const { data: clientBills } = await supabase
+              .from("quotations")
+              .select("id, grand_total, total_amount, is_bill, type, quotation_number, quote_number, amount_paid")
+              .eq("client_id", targetQ.client_id);
+
+            const invoices = (clientBills || []).filter((b: any) => b.is_bill || b.type === "Bill" || (b.quotation_number || b.quote_number || "").startsWith("BL-"));
+            const totalBilled = invoices.reduce((s: number, b: any) => s + (b.grand_total || b.total_amount || 0), 0);
+            
+            const totalPaid = invoices.reduce((s: number, b: any) => {
+              if (b.id === tx.quotationId) return s + newPaid;
+              return s + (b.amount_paid || 0);
+            }, 0);
+
+            const outstanding = Math.max(0, totalBilled - totalPaid);
+            const pStatus = outstanding <= 0 ? "Paid" : "Overdue";
+
+            await supabase.from("clients").update({
+              total_billed: totalBilled,
+              outstanding,
+              payment_status: pStatus,
+            }).eq("id", targetQ.client_id);
+
+            setClients(prev => prev.map(c => c.id === targetQ.client_id ? {
+              ...c,
+              total_billed: totalBilled,
+              outstanding,
+              payment_status: pStatus
+            } : c));
+          }
+        }
+      }
+
+      toast.success("Transaction deleted successfully");
+    } catch (err: any) {
+      toast.error("Failed to delete transaction: " + (err.message || err));
+    }
+  };
 
   if (loading) {
     return (
@@ -944,6 +1028,7 @@ const Dashboard = () => {
                     <TableHead className="text-xs font-bold text-foreground">Mode</TableHead>
                     <TableHead className="text-xs font-bold text-foreground">Txn ID / Details</TableHead>
                     <TableHead className="text-xs font-bold text-foreground text-right">Amount Received</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground text-center w-16">Action</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -970,11 +1055,25 @@ const Dashboard = () => {
                         <TableCell className="text-right font-extrabold text-green-600 text-sm">
                           <Masked placeholder="₹•••••">+{formatINR(tx.amount)}</Masked>
                         </TableCell>
+                        <TableCell className="text-center">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7 text-destructive hover:text-destructive hover:bg-destructive/10"
+                            title="Delete this duplicate or invalid transaction"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteTransaction(tx);
+                            }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </TableCell>
                       </TableRow>
                     ))
                   ) : (
                     <TableRow>
-                      <TableCell colSpan={6} className="text-center py-12 text-muted-foreground text-xs">
+                      <TableCell colSpan={7} className="text-center py-12 text-muted-foreground text-xs">
                         No received transactions found matching your filter.
                       </TableCell>
                     </TableRow>
