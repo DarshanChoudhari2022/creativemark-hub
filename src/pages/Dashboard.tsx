@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from "react";
 import { Card } from "@/components/ui/card";
-import { Users, Target, Wallet, UserCog, Handshake, TrendingUp, Calendar, AlertTriangle, Clock, ArrowUpRight, MessageSquare, Zap, Bell, PiggyBank, Package, ShoppingCart } from "lucide-react";
+import { Users, Target, Wallet, UserCog, Handshake, TrendingUp, Calendar, AlertTriangle, Clock, ArrowUpRight, MessageSquare, Zap, Bell, PiggyBank, Package, ShoppingCart, Search, CheckCircle2 } from "lucide-react";
 import { BarChart, Bar, XAxis, YAxis, ResponsiveContainer, Tooltip, PieChart, Pie, Cell, CartesianGrid, AreaChart, Area } from "recharts";
 import { WA_TEMPLATES } from "@/data/recoveries";
 import { formatINR, formatINRCompact, formatDateDDMMYYYY, waLink } from "@/lib/format";
@@ -11,6 +11,10 @@ import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/lib/supabase";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
 
 /* KPI card with accent strip */
 const KPI = ({ icon: Icon, label, value, hint, hintColor, accent, onClick }: {
@@ -52,6 +56,11 @@ const Dashboard = () => {
   const [projects, setProjects] = useState<any[]>([]);
   const [productSales, setProductSales] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+
+  // Breakdown modal for Amount Received
+  const [receivedModalOpen, setReceivedModalOpen] = useState(false);
+  const [receivedSearch, setReceivedSearch] = useState("");
+  const [receivedModeFilter, setReceivedModeFilter] = useState("all");
 
   useEffect(() => {
     const fetchAll = async () => {
@@ -336,6 +345,67 @@ const Dashboard = () => {
   const { maskAmount } = useMask();
   const kpiIcons = [Wallet, Wallet, Users, Target, AlertTriangle, Handshake];
 
+  // ── Payment Breakdown for Amount Received ──
+  const paymentTransactions = useMemo(() => {
+    const clientMap = new Map<string, string>();
+    (clients || []).forEach((c: any) => {
+      if (c.id) clientMap.set(c.id, c.name || c.organization || "Client");
+    });
+
+    const txns: any[] = [];
+    (payments || []).forEach((p: any) => {
+      txns.push({
+        id: p.id || Math.random().toString(),
+        date: p.date || p.created_at || "",
+        clientName: clientMap.get(p.client_id) || p.client_name || "Direct Payment",
+        invoiceNo: p.invoice_no || "—",
+        amount: Number(p.amount || 0),
+        paymentMode: p.payment_mode || p.paymentMode || "Cash",
+        transactionId: p.transaction_id || "",
+        chequeNo: p.cheque_no || "",
+        notes: p.notes || "",
+      });
+    });
+
+    // Fallback to bills if payment_history has no records
+    if (txns.length === 0 && allBills.length > 0) {
+      allBills.forEach((q: any) => {
+        if ((q.amount_paid || 0) > 0) {
+          txns.push({
+            id: q.id,
+            date: q.date || q.created_at || "",
+            clientName: clientMap.get(q.client_id) || q.client_name || "Client",
+            invoiceNo: q.quote_number || q.quotation_number || "Bill",
+            amount: Number(q.amount_paid || 0),
+            paymentMode: "Bank/Cash",
+            transactionId: "",
+            chequeNo: "",
+            notes: `Bill payment against ${q.quote_number || q.quotation_number || 'Bill'}`,
+          });
+        }
+      });
+    }
+
+    return txns.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  }, [payments, clients, allBills]);
+
+  const filteredTransactions = useMemo(() => {
+    return paymentTransactions.filter(t => {
+      const q = receivedSearch.toLowerCase().trim();
+      const matchesSearch = !q ||
+        t.clientName.toLowerCase().includes(q) ||
+        t.invoiceNo.toLowerCase().includes(q) ||
+        t.transactionId.toLowerCase().includes(q) ||
+        t.notes.toLowerCase().includes(q);
+      const matchesMode = receivedModeFilter === "all" || t.paymentMode.toLowerCase() === receivedModeFilter.toLowerCase();
+      return matchesSearch && matchesMode;
+    });
+  }, [paymentTransactions, receivedSearch, receivedModeFilter]);
+
+  const filteredTotal = useMemo(() => {
+    return filteredTransactions.reduce((s, t) => s + t.amount, 0);
+  }, [filteredTransactions]);
+
   if (loading) {
     return (
       <div>
@@ -353,12 +423,12 @@ const Dashboard = () => {
   }
 
   const kpiData = [
-    { title: "Amount Received", value: maskAmount(formatINRCompact(totalReceived)), accent: false, nav: "/financials" },
-    { title: "Amount Pending", value: maskAmount(formatINRCompact(totalOutstanding)), accent: totalOutstanding > 0, nav: "/recovery" },
-    { title: "Distributed", value: maskAmount(formatINRCompact(totalDistributed)), accent: false, nav: "/financials" },
-    { title: "Active Leads", value: String(activeLeads), accent: false, nav: "/leads" },
-    { title: "Overdue Bills", value: String(overdueQuotations), accent: true, nav: "/quotations" },
-    { title: "Active Clients", value: String(activeClients), accent: false, nav: "/clients" },
+    { title: "Amount Received", value: maskAmount(formatINRCompact(totalReceived)), hint: "Click to view breakdown →", accent: false, onClick: () => setReceivedModalOpen(true) },
+    { title: "Amount Pending", value: maskAmount(formatINRCompact(totalOutstanding)), accent: totalOutstanding > 0, onClick: () => navigate("/recovery") },
+    { title: "Distributed", value: maskAmount(formatINRCompact(totalDistributed)), accent: false, onClick: () => navigate("/financials") },
+    { title: "Active Leads", value: String(activeLeads), accent: false, onClick: () => navigate("/leads") },
+    { title: "Overdue Bills", value: String(overdueQuotations), accent: true, onClick: () => navigate("/quotations") },
+    { title: "Active Clients", value: String(activeClients), accent: false, onClick: () => navigate("/clients") },
   ];
 
   return (
@@ -373,8 +443,9 @@ const Dashboard = () => {
             icon={kpiIcons[i] || Wallet}
             label={k.title}
             value={k.value}
+            hint={k.hint}
             accent={k.accent}
-            onClick={() => navigate(k.nav)}
+            onClick={k.onClick}
           />
         ))}
       </div>
@@ -799,6 +870,122 @@ const Dashboard = () => {
           </div>
         </Card>
       </div>
+
+      {/* Amount Received Breakdown Modal */}
+      <Dialog open={receivedModalOpen} onOpenChange={setReceivedModalOpen}>
+        <DialogContent className="max-w-4xl max-h-[85vh] overflow-hidden flex flex-col p-0 border border-border shadow-xl">
+          <DialogHeader className="p-6 pb-4 border-b border-border bg-muted/20">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <DialogTitle className="text-xl font-bold flex items-center gap-2 text-foreground">
+                  <Wallet className="h-5 w-5 text-primary" />
+                  Amount Received Breakdown
+                </DialogTitle>
+                <DialogDescription className="text-xs text-muted-foreground mt-1">
+                  Complete breakdown of all received payment transactions summing up to the total received amount.
+                </DialogDescription>
+              </div>
+              <div className="sm:text-right bg-background p-3 rounded-lg border border-border shadow-sm">
+                <div className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider">Total Received</div>
+                <div className="text-2xl font-black text-green-600">
+                  <Masked placeholder="₹•••••">{formatINR(totalReceived)}</Masked>
+                </div>
+              </div>
+            </div>
+          </DialogHeader>
+
+          <div className="p-4 sm:p-6 space-y-4 flex-1 overflow-y-auto">
+            {/* Search & Mode Filter */}
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-muted/40 p-3 rounded-lg border border-border">
+              <div className="relative w-full sm:w-80">
+                <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                <Input
+                  placeholder="Search client, invoice, txn ID..."
+                  className="pl-9 h-9 text-xs bg-background"
+                  value={receivedSearch}
+                  onChange={(e) => setReceivedSearch(e.target.value)}
+                />
+              </div>
+
+              <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+                <span className="text-xs text-muted-foreground font-medium whitespace-nowrap">Payment Mode:</span>
+                <select
+                  className="h-9 px-3 text-xs rounded-md border border-input bg-background font-medium focus:outline-none focus:ring-1 focus:ring-primary"
+                  value={receivedModeFilter}
+                  onChange={(e) => setReceivedModeFilter(e.target.value)}
+                >
+                  <option value="all">All Payment Modes</option>
+                  <option value="UPI">UPI / GPay / PhonePe</option>
+                  <option value="Cash">Cash</option>
+                  <option value="Bank Transfer">Bank Transfer / NEFT</option>
+                  <option value="Cheque">Cheque</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Transactions Table */}
+            <div className="rounded-lg border border-border overflow-hidden shadow-sm">
+              <Table>
+                <TableHeader className="bg-muted/60">
+                  <TableRow>
+                    <TableHead className="text-xs font-bold text-foreground">Date</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground">Client Name</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground">Invoice / Ref #</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground">Mode</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground">Txn ID / Details</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground text-right">Amount Received</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filteredTransactions.length > 0 ? (
+                    filteredTransactions.map((tx) => (
+                      <TableRow key={tx.id} className="hover:bg-muted/30 text-xs">
+                        <TableCell className="font-mono text-muted-foreground whitespace-nowrap font-medium">
+                          {tx.date ? formatDateDDMMYYYY(new Date(tx.date)) : "—"}
+                        </TableCell>
+                        <TableCell className="font-bold text-foreground">
+                          {tx.clientName}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs font-medium">
+                          {tx.invoiceNo}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="outline" className="text-[10px] font-semibold uppercase tracking-wider bg-background">
+                            {tx.paymentMode}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-muted-foreground max-w-[220px] truncate" title={tx.notes || tx.transactionId || tx.chequeNo}>
+                          {tx.transactionId ? `Txn: ${tx.transactionId}` : tx.chequeNo ? `Cheque: ${tx.chequeNo}` : tx.notes || "Direct Payment"}
+                        </TableCell>
+                        <TableCell className="text-right font-extrabold text-green-600 text-sm">
+                          <Masked placeholder="₹•••••">+{formatINR(tx.amount)}</Masked>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  ) : (
+                    <TableRow>
+                      <TableCell colSpan={6} className="text-center py-12 text-muted-foreground text-xs">
+                        No received transactions found matching your filter.
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+
+            {/* Verification Footer Banner */}
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-2 p-3.5 bg-green-50 text-green-950 rounded-lg border border-green-200 text-xs shadow-xs">
+              <div className="flex items-center gap-2 font-medium">
+                <CheckCircle2 className="h-4.5 w-4.5 text-green-600 shrink-0" />
+                <span>Showing <strong>{filteredTransactions.length}</strong> transaction(s) summing up to:</span>
+              </div>
+              <div className="font-black text-base text-green-700">
+                <Masked placeholder="₹•••••">{formatINR(filteredTotal)}</Masked>
+              </div>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };
