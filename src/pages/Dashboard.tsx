@@ -94,16 +94,14 @@ const Dashboard = () => {
     fetchAll();
   }, []);
 
-  // ── Single source of truth: quotations table (type='Bill') & payment_history — matches Recovery tab ──
+  // ── Single source of truth: quotations table (type='Bill') — exact sum of amount_paid ──
   const allBills = useMemo(() => 
     quotations.filter(q => q.type === "Bill" && q.status !== "Cancelled" && q.status !== "Draft"),
   [quotations]);
 
-  const totalReceived = useMemo(() => {
-    const billsPaid = allBills.reduce((s, q) => s + (q.amount_paid || 0), 0);
-    const paymentsTotal = (payments || []).reduce((s, p) => s + (Number(p.amount) || 0), 0);
-    return Math.max(billsPaid, paymentsTotal);
-  }, [allBills, payments]);
+  const totalReceived = useMemo(() => 
+    allBills.reduce((s, q) => s + (q.amount_paid || 0), 0),
+  [allBills]);
 
   const totalOutstanding = useMemo(() => 
     allBills
@@ -345,49 +343,61 @@ const Dashboard = () => {
   const { maskAmount } = useMask();
   const kpiIcons = [Wallet, Wallet, Users, Target, AlertTriangle, Handshake];
 
-  // ── Payment Breakdown for Amount Received ──
+  // ── Payment Breakdown for Amount Received — strictly synced with allBills ──
   const paymentTransactions = useMemo(() => {
     const clientMap = new Map<string, string>();
     (clients || []).forEach((c: any) => {
       if (c.id) clientMap.set(c.id, c.name || c.organization || "Client");
     });
 
-    const txns: any[] = [];
+    const payHistoryByInvoice = new Map<string, any[]>();
     (payments || []).forEach((p: any) => {
-      txns.push({
-        id: p.id || Math.random().toString(),
-        date: p.date || p.created_at || "",
-        clientName: clientMap.get(p.client_id) || p.client_name || "Direct Payment",
-        invoiceNo: p.invoice_no || "—",
-        amount: Number(p.amount || 0),
-        paymentMode: p.payment_mode || p.paymentMode || "Cash",
-        transactionId: p.transaction_id || "",
-        chequeNo: p.cheque_no || "",
-        notes: p.notes || "",
-      });
+      const inv = (p.invoice_no || "").trim().toLowerCase();
+      if (inv) {
+        const list = payHistoryByInvoice.get(inv) || [];
+        list.push(p);
+        payHistoryByInvoice.set(inv, list);
+      }
     });
 
-    // Fallback to bills if payment_history has no records
-    if (txns.length === 0 && allBills.length > 0) {
-      allBills.forEach((q: any) => {
-        if ((q.amount_paid || 0) > 0) {
+    const txns: any[] = [];
+    allBills.forEach((q: any) => {
+      const paid = Number(q.amount_paid || 0);
+      if (paid > 0) {
+        const invNum = (q.quote_number || q.quotation_number || "").trim().toLowerCase();
+        const history = invNum ? payHistoryByInvoice.get(invNum) : null;
+        if (history && history.length > 0) {
+          history.forEach(p => {
+            txns.push({
+              id: p.id || Math.random().toString(),
+              date: p.date || p.created_at || q.date || "",
+              clientName: clientMap.get(q.client_id) || q.client_name || p.client_name || "Client",
+              invoiceNo: q.quote_number || q.quotation_number || "Bill",
+              amount: Number(p.amount || 0),
+              paymentMode: p.payment_mode || p.paymentMode || "Cash",
+              transactionId: p.transaction_id || "",
+              chequeNo: p.cheque_no || "",
+              notes: p.notes || `Payment against ${q.quote_number || q.quotation_number}`,
+            });
+          });
+        } else {
           txns.push({
             id: q.id,
-            date: q.date || q.created_at || "",
+            date: q.received_at || q.date || q.created_at || "",
             clientName: clientMap.get(q.client_id) || q.client_name || "Client",
             invoiceNo: q.quote_number || q.quotation_number || "Bill",
-            amount: Number(q.amount_paid || 0),
-            paymentMode: "Bank/Cash",
+            amount: paid,
+            paymentMode: q.payment_mode || "Bank/Cash",
             transactionId: "",
             chequeNo: "",
-            notes: `Bill payment against ${q.quote_number || q.quotation_number || 'Bill'}`,
+            notes: q.received_by_name ? `Received by ${q.received_by_name}` : `Bill payment against ${q.quote_number || q.quotation_number}`,
           });
         }
-      });
-    }
+      }
+    });
 
     return txns.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }, [payments, clients, allBills]);
+  }, [allBills, payments, clients]);
 
   const filteredTransactions = useMemo(() => {
     return paymentTransactions.filter(t => {

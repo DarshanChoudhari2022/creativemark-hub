@@ -125,11 +125,9 @@ const Financials = () => {
     },
   });
 
-  // Single source of truth: quotations table (type='Bill') & payment_history — matches Recovery tab
+  // Single source of truth: quotations table (type='Bill') — exact sum of amount_paid
   const allBills = quotations?.filter(q => q.type === "Bill" && q.status !== "Cancelled" && q.status !== "Draft") || [];
-  const billsRevenue = allBills.reduce((acc, q) => acc + (q.amount_paid || 0), 0);
-  const paymentsRevenue = payments?.reduce((acc, p) => acc + (Number(p.amount) || 0), 0) || 0;
-  const totalRevenue = Math.max(billsRevenue, paymentsRevenue);
+  const totalRevenue = allBills.reduce((acc, q) => acc + (q.amount_paid || 0), 0);
 
   const totalBilled = allBills.reduce((acc, q) => acc + (q.grand_total || 0), 0);
   const totalOutstanding = allBills.filter(q => q.status !== "Paid").reduce((acc, q) => acc + ((q.grand_total || 0) - (q.amount_paid || 0)), 0);

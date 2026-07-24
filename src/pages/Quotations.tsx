@@ -644,22 +644,19 @@ const Quotations = () => {
         received_by_name: billPayForm.receivedByName.trim(),
       });
 
-      // 3. Recalculate client outstanding from all bills
+      // 3. Recalculate client total_billed and outstanding directly from all bills (no double entry or drift)
       const { data: allClientBills } = await supabase
         .from("quotations")
-        .select("grand_total, total_amount, is_bill, type, quotation_number, quote_number")
-        .eq("client_id", payBillTarget.client_id);
-      const { data: allClientPayments } = await supabase
-        .from("payment_history")
-        .select("amount")
+        .select("grand_total, total_amount, is_bill, type, quotation_number, quote_number, amount_paid")
         .eq("client_id", payBillTarget.client_id);
 
       const invoices = (allClientBills || []).filter((b: any) => b.is_bill || b.type === "Bill" || (b.quotation_number || b.quote_number || "").startsWith("BL-"));
       const totalBilled = invoices.reduce((s: number, b: any) => s + (b.grand_total || b.total_amount || 0), 0);
-      const totalPaid = (allClientPayments || []).reduce((s: number, p: any) => s + (p.amount || 0), 0);
+      const totalPaid = invoices.reduce((s: number, b: any) => s + (b.amount_paid || 0), 0);
       const outstanding = Math.max(0, totalBilled - totalPaid);
 
       await supabase.from("clients").update({
+        total_billed: totalBilled,
         outstanding,
         payment_status: outstanding <= 0 ? "Paid" : "Overdue",
       }).eq("id", payBillTarget.client_id);
