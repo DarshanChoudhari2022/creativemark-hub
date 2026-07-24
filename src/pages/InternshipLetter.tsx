@@ -272,8 +272,8 @@ export default function InternshipLetter() {
   return (
     <div className="container mx-auto p-4 max-w-7xl">
       <PageHeader 
-        heading="Internship Letter Generator" 
-        subheading="Quickly generate and download professional internship offer letters for interns & developers."
+        title="Internship Letter Generator" 
+        subtitle="Quickly generate and download professional internship offer letters for interns & developers."
       />
 
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-6 mt-6">
