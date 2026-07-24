@@ -85,14 +85,16 @@ const Dashboard = () => {
     fetchAll();
   }, []);
 
-  // ── Single source of truth: quotations table (type='Bill') — matches Recovery tab ──
+  // ── Single source of truth: quotations table (type='Bill') & payment_history — matches Recovery tab ──
   const allBills = useMemo(() => 
     quotations.filter(q => q.type === "Bill" && q.status !== "Cancelled" && q.status !== "Draft"),
   [quotations]);
 
-  const totalReceived = useMemo(() => 
-    allBills.reduce((s, q) => s + (q.amount_paid || 0), 0), 
-  [allBills]);
+  const totalReceived = useMemo(() => {
+    const billsPaid = allBills.reduce((s, q) => s + (q.amount_paid || 0), 0);
+    const paymentsTotal = (payments || []).reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    return Math.max(billsPaid, paymentsTotal);
+  }, [allBills, payments]);
 
   const totalOutstanding = useMemo(() => 
     allBills
@@ -111,7 +113,7 @@ const Dashboard = () => {
   const partnerLeads = useMemo(() =>
     partners.reduce((s, p) => s + (p.partner_leads?.length || 0), 0), [partners]);
 
-  // ── Revenue chart (monthly from quotations — single source of truth) ──
+  // ── Revenue chart (monthly from quotations & payment_history) ──
   const revenueData = useMemo(() => {
     const months: Record<string, { received: number; billed: number }> = {};
     const now = new Date();
@@ -121,16 +123,35 @@ const Dashboard = () => {
       months[key] = { received: 0, billed: 0 };
     }
     allBills.forEach(q => {
-      if (!q.date) return;
-      const d = new Date(q.date);
+      if (!q.date && !q.created_at) return;
+      const d = new Date(q.date || q.created_at);
       const key = d.toLocaleString("default", { month: "short" });
       if (months[key]) {
         months[key].billed += q.grand_total || 0;
-        months[key].received += q.amount_paid || 0;
       }
     });
+
+    if (payments && payments.length > 0) {
+      payments.forEach(p => {
+        if (!p.date && !p.created_at) return;
+        const d = new Date(p.date || p.created_at);
+        const key = d.toLocaleString("default", { month: "short" });
+        if (months[key]) {
+          months[key].received += Number(p.amount || 0);
+        }
+      });
+    } else {
+      allBills.forEach(q => {
+        if (!q.date && !q.created_at) return;
+        const d = new Date(q.date || q.created_at);
+        const key = d.toLocaleString("default", { month: "short" });
+        if (months[key]) {
+          months[key].received += q.amount_paid || 0;
+        }
+      });
+    }
     return Object.entries(months).map(([month, data]) => ({ month, ...data }));
-  }, [allBills]);
+  }, [allBills, payments]);
 
   // ── Product (Project) sales aggregations ────────────────────────
   const productPerformance = useMemo(() => {

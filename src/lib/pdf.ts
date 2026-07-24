@@ -30,7 +30,7 @@ async function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
-async function savePDFMobile(doc: jsPDF, filename: string) {
+export async function savePDFMobile(doc: jsPDF, filename: string) {
   const blob = doc.output("blob");
 
   // Detect Capacitor native runtime (Android APK / iOS app)

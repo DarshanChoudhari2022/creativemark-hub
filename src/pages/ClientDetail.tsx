@@ -191,6 +191,58 @@ const ClientDetail = () => {
     fetchClient();
   };
 
+  const syncClientPaymentsAndQuotations = async (clientId: string) => {
+    if (!clientId) return;
+    try {
+      // 1. Fetch all payments recorded for this client
+      const { data: allPayments } = await supabase
+        .from("payment_history")
+        .select("amount")
+        .eq("client_id", clientId);
+      const totalPaid = (allPayments || []).reduce((s: number, p: any) => s + (Number(p.amount) || 0), 0);
+
+      // 2. Fetch all bills for this client
+      const { data: allClientBills } = await supabase
+        .from("quotations")
+        .select("id, grand_total, total_amount, amount_paid, type, status, is_bill, quotation_number, quote_number, created_at")
+        .eq("client_id", clientId)
+        .order("created_at", { ascending: true });
+
+      const clientBills = (allClientBills || []).filter(
+        (b: any) => b.is_bill || b.type === "Bill" || (b.quotation_number || b.quote_number || "").startsWith("BL-")
+      );
+
+      const totalBilled = clientBills.reduce((s: number, b: any) => s + (b.grand_total || b.total_amount || 0), 0);
+      const newOutstanding = Math.max(0, totalBilled - totalPaid);
+
+      // 3. Update clients table
+      await supabase.from("clients").update({
+        outstanding: newOutstanding,
+        payment_status: newOutstanding <= 0 ? "Paid" : "Overdue",
+        ...(totalBilled > 0 ? { total_billed: totalBilled } : {}),
+      }).eq("id", clientId);
+
+      // 4. Sync individual quotation bills
+      if (clientBills.length > 0) {
+        let remainingPaid = totalPaid;
+        for (const bill of clientBills) {
+          const billTotal = bill.grand_total || bill.total_amount || 0;
+          const applyAmount = Math.min(remainingPaid, billTotal);
+          remainingPaid -= applyAmount;
+
+          const newStatus = applyAmount >= billTotal ? "Paid" : (applyAmount > 0 ? "Partial" : "Overdue");
+
+          await supabase.from("quotations").update({
+            amount_paid: applyAmount,
+            status: newStatus,
+          }).eq("id", bill.id);
+        }
+      }
+    } catch (err) {
+      console.error("Error syncing client payments & quotations:", err);
+    }
+  };
+
   const handleAddPayment = async () => {
     if (!payForm.amount || !payForm.date) return toast.error("Amount and date required");
     const { error } = await supabase.from('payment_history').insert({
@@ -206,54 +258,13 @@ const ClientDetail = () => {
     });
     if (error) return toast.error(error.message);
     
-    // Always update outstanding when recording a received payment
-    const newOutstanding = Math.max(0, (client.outstanding || 0) - Number(payForm.amount));
-    await supabase.from('clients').update({
-      outstanding: newOutstanding,
-      payment_status: newOutstanding <= 0 ? "Paid" : "Overdue",
-    }).eq('id', id);
+    // Sync client outstanding and quotations bills
+    if (id) await syncClientPaymentsAndQuotations(id);
 
-    // ── Sync quotations table ──────────────────────────────────────
-    // Distribute the payment across outstanding bills (oldest first)
-    // so Clients list, Quotations, Recovery & Dashboard all stay in sync.
-    try {
-      const { data: allClientBills } = await supabase
-        .from("quotations")
-        .select("id, grand_total, total_amount, amount_paid, type, status, is_bill, quotation_number, quote_number")
-        .eq("client_id", id)
-        .order("created_at", { ascending: true });
-
-      const clientBills = (allClientBills || []).filter((b: any) => b.is_bill || b.type === "Bill" || (b.quotation_number || b.quote_number || "").startsWith("BL-"));
-
-      if (clientBills && clientBills.length > 0) {
-        let remaining = Number(payForm.amount);
-        for (const bill of clientBills) {
-          if (remaining <= 0) break;
-          const billTotal = bill.grand_total || bill.total_amount || 0;
-          const currentPaid = bill.amount_paid || 0;
-          const billBalance = billTotal - currentPaid;
-          if (billBalance <= 0) continue;
-
-          const applyAmount = Math.min(remaining, billBalance);
-          const newPaid = currentPaid + applyAmount;
-          const newStatus = newPaid >= billTotal ? "Paid" : "Partial";
-
-          await supabase.from("quotations").update({
-            amount_paid: newPaid,
-            status: newStatus,
-          }).eq("id", bill.id);
-
-          remaining -= applyAmount;
-        }
-      }
-    } catch (syncErr) {
-      console.warn("Quotation sync warning:", syncErr);
-    }
-    
     const savedForm = { ...payForm };
     const effectiveBilled = (client.totalBilled && client.totalBilled > 0)
       ? client.totalBilled
-      : totalReceived + Number(payForm.amount) + newOutstanding;
+      : totalReceived + Number(payForm.amount);
 
     toast.success("Payment recorded! ✅", {
       action: {
@@ -390,7 +401,10 @@ const ClientDetail = () => {
       notes: editPayForm.notes,
     }).eq("id", editPayId);
     if (error) return toast.error("Update failed: " + error.message);
-    toast.success("Payment updated");
+
+    if (id) await syncClientPaymentsAndQuotations(id);
+
+    toast.success("Payment updated! ✅");
     setEditPayOpen(false);
     setEditPayId(null);
     fetchClient();
@@ -404,16 +418,7 @@ const ClientDetail = () => {
       return;
     }
 
-    // Recompute outstanding from remaining payments and keep clients table in sync.
-    const remainingPaid = (client?.paymentHistory || [])
-      .filter((p: any) => p.id !== deletePayTarget.id)
-      .reduce((s: number, p: any) => s + (p.amount || 0), 0);
-    const billed = client?.totalBilled || 0;
-    const newOutstanding = billed > 0 ? Math.max(0, billed - remainingPaid) : (client?.outstanding || 0) + Number(deletePayTarget.amount || 0);
-    await supabase.from("clients").update({
-      outstanding: newOutstanding,
-      payment_status: newOutstanding > 0 ? "Overdue" : "Paid",
-    }).eq("id", id);
+    if (id) await syncClientPaymentsAndQuotations(id);
 
     toast.success("Payment deleted");
     setDeletePayTarget(null);

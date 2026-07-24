@@ -1,7 +1,6 @@
 import React, { useEffect, useState, useMemo, useRef, useCallback } from 'react';
 import { PageHeader } from '@/components/shared';
 import { Card } from '@/components/ui/card';
-import { exportToCSV } from '../lib/utils';
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { CapacitorHttp } from '@capacitor/core';
@@ -231,21 +230,38 @@ const LiveTracking = () => {
         // use the native Android HTTP client, which has NO Origin header and
         // therefore bypasses Ola Maps' domain restrictions.
         if (!olaProtocolRegistered) {
-          maplibregl.addProtocol('ola', (params: any, callback: any) => {
-            const httpsUrl = params.url.replace('ola://', 'https://');
-            const xhr = new XMLHttpRequest();
-            xhr.open('GET', httpsUrl, true);
-            xhr.responseType = 'arraybuffer';
-            xhr.onload = () => {
-              if (xhr.status >= 200 && xhr.status < 300) {
-                callback(null, xhr.response, null, null);
-              } else {
-                callback(new Error(`HTTP ${xhr.status}`));
+          maplibregl.addProtocol('ola', (params: any, abortController: AbortController) => {
+            return new Promise<any>((resolve, reject) => {
+              const httpsUrl = params.url.replace('ola://', 'https://');
+              const xhr = new XMLHttpRequest();
+              xhr.open('GET', httpsUrl, true);
+              xhr.responseType = 'arraybuffer';
+
+              const onAbort = () => {
+                xhr.abort();
+                reject(new DOMException('Aborted', 'AbortError'));
+              };
+
+              if (abortController.signal.aborted) {
+                xhr.abort();
+                return reject(new DOMException('Aborted', 'AbortError'));
               }
-            };
-            xhr.onerror = () => callback(new Error('XHR network error'));
-            xhr.send();
-            return { cancel: () => xhr.abort() };
+              abortController.signal.addEventListener('abort', onAbort);
+
+              xhr.onload = () => {
+                abortController.signal.removeEventListener('abort', onAbort);
+                if (xhr.status >= 200 && xhr.status < 300) {
+                  resolve({ data: xhr.response });
+                } else {
+                  reject(new Error(`HTTP ${xhr.status}`));
+                }
+              };
+              xhr.onerror = () => {
+                abortController.signal.removeEventListener('abort', onAbort);
+                reject(new Error('XHR network error'));
+              };
+              xhr.send();
+            });
           });
           olaProtocolRegistered = true;
         }

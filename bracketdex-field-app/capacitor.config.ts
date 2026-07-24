@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.bracketdex.field',
-  appName: 'BracketDex Field',
+  appName: 'DexHub',
   webDir: 'dist',
   android: {
     allowMixedContent: true,

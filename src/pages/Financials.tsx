@@ -125,9 +125,12 @@ const Financials = () => {
     },
   });
 
-  // Single source of truth: quotations table (type='Bill') — matches Recovery tab
+  // Single source of truth: quotations table (type='Bill') & payment_history — matches Recovery tab
   const allBills = quotations?.filter(q => q.type === "Bill" && q.status !== "Cancelled" && q.status !== "Draft") || [];
-  const totalRevenue = allBills.reduce((acc, q) => acc + (q.amount_paid || 0), 0);
+  const billsRevenue = allBills.reduce((acc, q) => acc + (q.amount_paid || 0), 0);
+  const paymentsRevenue = payments?.reduce((acc, p) => acc + (Number(p.amount) || 0), 0) || 0;
+  const totalRevenue = Math.max(billsRevenue, paymentsRevenue);
+
   const totalBilled = allBills.reduce((acc, q) => acc + (q.grand_total || 0), 0);
   const totalOutstanding = allBills.filter(q => q.status !== "Paid").reduce((acc, q) => acc + ((q.grand_total || 0) - (q.amount_paid || 0)), 0);
   const totalExpenses = expenses?.reduce((acc, e) => acc + (Number(e.amount) || 0), 0) || 0;
@@ -136,20 +139,31 @@ const Financials = () => {
   
   const unpaidCount = allBills.filter(q => q.status !== "Paid").length;
 
-  // Charts Data — uses allBills (quotations) as single source of truth
+  // Charts Data — uses allBills & payments as source of truth
   const getMonthlyData = () => {
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const currentYear = new Date().getFullYear();
     const data = months.map(m => ({ name: m, revenue: 0, expenses: 0 }));
 
-    allBills.forEach(q => {
-      if (q.date) {
-        const date = new Date(q.date);
-        if (date.getFullYear() === currentYear) {
-          data[date.getMonth()].revenue += (q.amount_paid || 0);
+    if (payments && payments.length > 0) {
+      payments.forEach(p => {
+        if (p.date || p.created_at) {
+          const date = new Date(p.date || p.created_at);
+          if (date.getFullYear() === currentYear) {
+            data[date.getMonth()].revenue += Number(p.amount || 0);
+          }
         }
-      }
-    });
+      });
+    } else {
+      allBills.forEach(q => {
+        if (q.date) {
+          const date = new Date(q.date);
+          if (date.getFullYear() === currentYear) {
+            data[date.getMonth()].revenue += (q.amount_paid || 0);
+          }
+        }
+      });
+    }
 
     expenses?.forEach(e => {
       if (e.date) {

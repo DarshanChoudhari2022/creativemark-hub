@@ -16,6 +16,7 @@ const items = [
   { title: "Shifts", url: "/shifts", icon: Clock },
   { title: "Assignments", url: "/assignments", icon: List },
   { title: "Field Reports", url: "/field-reports", icon: ClipboardList },
+  { title: "Internship Letters", url: "/internship-letter", icon: FileText },
   { title: "Leads", url: "/leads", icon: Target },
   { title: "Projects", url: "/projects", icon: Briefcase },
   { title: "Quotations & Bills", url: "/quotations", icon: FileText },
