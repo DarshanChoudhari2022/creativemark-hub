@@ -343,7 +343,10 @@ const Dashboard = () => {
   const { maskAmount } = useMask();
   const kpiIcons = [Wallet, Wallet, Users, Target, AlertTriangle, Handshake];
 
-  // ── Payment Breakdown for Amount Received — strictly synced with allBills & deduplicated ──
+  // Helper to normalize invoice numbers (strip spaces, dashes, underscores)
+  const normKey = (str?: string) => (str || "").replace(/[\s\-_]/g, "").toLowerCase();
+
+  // ── Payment Breakdown for Amount Received — normalized invoice matching & strict deduplication ──
   const paymentTransactions = useMemo(() => {
     const clientMap = new Map<string, string>();
     (clients || []).forEach((c: any) => {
@@ -352,7 +355,7 @@ const Dashboard = () => {
 
     const payHistoryByInvoice = new Map<string, any[]>();
     (payments || []).forEach((p: any) => {
-      const inv = (p.invoice_no || "").trim().toLowerCase();
+      const inv = normKey(p.invoice_no);
       if (inv) {
         const list = payHistoryByInvoice.get(inv) || [];
         list.push(p);
@@ -361,20 +364,25 @@ const Dashboard = () => {
     });
 
     const txns: any[] = [];
-    const seenTxnIds = new Set<string>();
+    const seenSignatures = new Set<string>();
 
     allBills.forEach((q: any) => {
       const paid = Number(q.amount_paid || 0);
       if (paid > 0) {
-        const invNum = (q.quote_number || q.quotation_number || "").trim().toLowerCase();
+        const invNum = normKey(q.quote_number || q.quotation_number);
         const history = invNum ? payHistoryByInvoice.get(invNum) : null;
+
         if (history && history.length > 0) {
           history.forEach(p => {
-            const uniqueKey = p.id ? `p-${p.id}` : `q-${q.id}-${p.amount}-${p.date}`;
-            if (!seenTxnIds.has(uniqueKey)) {
-              seenTxnIds.add(uniqueKey);
+            // Deduplicate by explicit payment ID or signature (client + amount + date)
+            const sig = p.id 
+              ? `p-${p.id}` 
+              : `${normKey(q.client_id || q.client_name)}-${p.amount}-${p.date || q.date}`;
+            
+            if (!seenSignatures.has(sig)) {
+              seenSignatures.add(sig);
               txns.push({
-                id: uniqueKey,
+                id: sig,
                 paymentHistoryId: p.id || null,
                 quotationId: q.id,
                 date: p.date || p.created_at || q.date || "",
@@ -389,11 +397,11 @@ const Dashboard = () => {
             }
           });
         } else {
-          const uniqueKey = `q-${q.id}`;
-          if (!seenTxnIds.has(uniqueKey)) {
-            seenTxnIds.add(uniqueKey);
+          const sig = `q-${q.id}`;
+          if (!seenSignatures.has(sig)) {
+            seenSignatures.add(sig);
             txns.push({
-              id: uniqueKey,
+              id: sig,
               paymentHistoryId: null,
               quotationId: q.id,
               date: q.received_at || q.date || q.created_at || "",

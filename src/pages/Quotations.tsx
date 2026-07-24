@@ -628,21 +628,37 @@ const Quotations = () => {
       });
     }
 
-    // 2. Insert into payment_history so ClientDetail stays in sync
+    // 2. Insert into payment_history so ClientDetail stays in sync (preventing duplicate recordings)
     if (payBillTarget.client_id) {
-      await supabase.from("payment_history").insert({
-        client_id: payBillTarget.client_id,
-        invoice_no: payBillTarget.quote_number || "",
-        date: billPayForm.date,
-        amount: Number(billPayForm.amount),
-        status: "Paid",
-        payment_mode: billPayForm.paymentMode,
-        cheque_no: billPayForm.chequeNo || null,
-        transaction_id: billPayForm.transactionId || null,
-        notes: billPayForm.notes || `Payment against ${payBillTarget.quote_number}`,
-        received_by_id: user?.id || null,
-        received_by_name: billPayForm.receivedByName.trim(),
-      });
+      const invNo = payBillTarget.quote_number || payBillTarget.quotation_number || "";
+      const normInv = invNo.replace(/[\s\-_]/g, "").toLowerCase();
+
+      const { data: existingPayments } = await supabase
+        .from("payment_history")
+        .select("id, amount, date, invoice_no")
+        .eq("client_id", payBillTarget.client_id);
+
+      const isDuplicate = (existingPayments || []).some((ep: any) => 
+        normInv && (ep.invoice_no || "").replace(/[\s\-_]/g, "").toLowerCase() === normInv &&
+        Number(ep.amount) === Number(billPayForm.amount) &&
+        ep.date === billPayForm.date
+      );
+
+      if (!isDuplicate) {
+        await supabase.from("payment_history").insert({
+          client_id: payBillTarget.client_id,
+          invoice_no: invNo,
+          date: billPayForm.date,
+          amount: Number(billPayForm.amount),
+          status: "Paid",
+          payment_mode: billPayForm.paymentMode,
+          cheque_no: billPayForm.chequeNo || null,
+          transaction_id: billPayForm.transactionId || null,
+          notes: billPayForm.notes || `Payment against ${invNo}`,
+          received_by_id: user?.id || null,
+          received_by_name: billPayForm.receivedByName.trim(),
+        });
+      }
 
       // 3. Recalculate client total_billed and outstanding directly from all bills (no double entry or drift)
       const { data: allClientBills } = await supabase

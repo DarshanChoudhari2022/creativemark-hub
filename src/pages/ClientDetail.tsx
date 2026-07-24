@@ -245,6 +245,28 @@ const ClientDetail = () => {
 
   const handleAddPayment = async () => {
     if (!payForm.amount || !payForm.date) return toast.error("Amount and date required");
+
+    const invNo = payForm.invoiceNo || "";
+    const normInv = invNo.replace(/[\s\-_]/g, "").toLowerCase();
+
+    // Prevent duplicate entries in payment_history
+    const { data: existingPayments } = await supabase
+      .from("payment_history")
+      .select("id, amount, date, invoice_no")
+      .eq("client_id", id);
+
+    const isDuplicate = (existingPayments || []).some((ep: any) => 
+      normInv && (ep.invoice_no || "").replace(/[\s\-_]/g, "").toLowerCase() === normInv &&
+      Number(ep.amount) === Number(payForm.amount) &&
+      ep.date === payForm.date
+    );
+
+    if (isDuplicate) {
+      toast.info("Payment for this invoice & date is already recorded.");
+      setPayOpen(false);
+      return;
+    }
+
     const { error } = await supabase.from('payment_history').insert({
       client_id: id,
       invoice_no: payForm.invoiceNo,
