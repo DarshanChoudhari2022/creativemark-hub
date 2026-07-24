@@ -4,22 +4,68 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { FileText, Download, User, Calendar, Clock, MapPin, CheckCircle, RefreshCw } from 'lucide-react';
+import { FileText, Download, User, Calendar, Clock, MapPin, CheckCircle, RefreshCw, FileCode } from 'lucide-react';
 import { toast } from 'sonner';
 import jsPDF from 'jspdf';
 import { savePDFMobile } from '@/lib/pdf';
 import { format } from 'date-fns';
+import PizZip from 'pizzip';
 
 export default function InternshipLetter() {
   const [refNo, setRefNo] = useState(`BD/INT/${new Date().getFullYear()}/${Math.floor(100 + Math.random() * 900)}`);
-  const [date, setDate] = useState(format(new Date(), 'MMMM dd, yyyy'));
+  const [date, setDate] = useState(format(new Date(), 'dd/MM/yyyy'));
   const [name, setName] = useState('');
-  const [startDate, setStartDate] = useState(format(new Date(), 'MMMM dd, yyyy'));
+  const [startDate, setStartDate] = useState(format(new Date(), 'dd/MM/yyyy'));
   const [duration, setDuration] = useState('90');
   const [offlineDays, setOfflineDays] = useState('3');
 
   const handleGenerateDefaultRef = () => {
     setRefNo(`BD/INT/${new Date().getFullYear()}/${Math.floor(100 + Math.random() * 900)}`);
+  };
+
+  const handleDownloadDOCX = async () => {
+    if (!name.trim()) {
+      toast.error('Please enter the Intern name');
+      return;
+    }
+
+    try {
+      const response = await fetch('/assets/Internship_Offer_Letter.docx');
+      if (!response.ok) throw new Error('Could not fetch official template docx file');
+      const arrayBuffer = await response.arrayBuffer();
+
+      const zip = new PizZip(arrayBuffer);
+      let docXml = zip.file("word/document.xml")?.asText() || "";
+
+      // Replace placeholders in official document XML
+      docXml = docXml
+        .replace(/Ref No:\s*130701/g, `Ref No: ${refNo}`)
+        .replace(/14\/07\/2026/g, date)
+        .replace(/Atharva Badade/g, name)
+        .replace(/14\/07\/26/g, startDate)
+        .replace(/90 days/g, `${duration} days`);
+
+      zip.file("word/document.xml", docXml);
+
+      const out = zip.generate({
+        type: "blob",
+        mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      });
+
+      const fileName = `Internship_Offer_Letter_${name.replace(/\s+/g, '_')}.docx`;
+
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(out);
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+
+      toast.success('Official DOCX document downloaded!');
+    } catch (error: any) {
+      console.error('Error generating DOCX:', error);
+      toast.error(`Error generating DOCX: ${error.message || error}`);
+    }
   };
 
   const handleDownloadPDF = async () => {
@@ -69,7 +115,7 @@ export default function InternshipLetter() {
         pdf.setFont('helvetica', 'normal');
         pdf.setFontSize(7.5);
         pdf.setTextColor(120, 120, 120);
-        pdf.text('BracketDex Technologies | Pune, Maharashtra, India | hello@bracketdex.com', margin, pageH - 15);
+        pdf.text('BracketDex Technologies | Pune, Maharashtra, India | www.BracketDex.com', margin, pageH - 15);
         pdf.text(`Page ${pageNum} of ${totalPages}`, pageW - margin - 15, pageH - 15);
       };
 
@@ -109,7 +155,7 @@ export default function InternshipLetter() {
       y += 6;
 
       doc.setFont('helvetica', 'normal');
-      const natureText = `The internship offered is for a minimum period of ${duration} days, where ${offlineDays} days a week will be purely offline at our corporate office in Pune, while the remaining weekdays can be attended remotely.\n\nDuring your internship, you are expected to achieve certain outcomes/deliverables that will ensure the successful completion of your internship as per the internship plan filled in and submitted by you.\n\nThese outcomes/deliverables are the same as per your self-learning plan provided by you.`;
+      const natureText = `The internship offered is for a minimum period of ${duration} days, During your internship, you are expected to achieve certain outcomes/deliverables that will ensure the successful completion of your internship as per the internship plan filled in daily via DexHub and submitted by you.`;
       const natureLines = doc.splitTextToSize(natureText, contentW);
       doc.text(natureLines, margin, y);
       y += (natureLines.length * 5.5) + 8;
@@ -125,7 +171,7 @@ export default function InternshipLetter() {
       doc.setFont('helvetica', 'normal');
       const termsBullet1 = `• This internship is purely on a pay-per-project basis; this does not involve any fixed payout unless declared upfront for any project or Client.`;
       const termsBullet2 = `• For handling the delivery of any Clients, we will declare a fixed payout, if any, for the particular assignment.`;
-      const termsBullet3 = `• On deputation assignments to our Clients, we will declare upfront additional payouts for the particular assignment, if any.`;
+      const termsBullet3 = `• On deputation assignments to our clients, we will declare upfront additional payouts for the particular assignment, if any.`;
 
       const drawBullet = (text: string) => {
         const lines = doc.splitTextToSize(text, contentW - 5);
@@ -217,23 +263,23 @@ export default function InternshipLetter() {
       const govText = `The terms of this Agreement and the rights of the Parties hereto shall be governed exclusively by the laws of the State of Maharashtra, without regard to its conflict of law provisions.`;
       const govLines = doc.splitTextToSize(govText, contentW);
       doc.text(govLines, margin, y);
-      y += (govLines.length * 5.5) + 10;
+      y += (govLines.length * 5.5) + 8;
 
       // Closing remarks
       const closingText = `Wish you a happy learning, networking, and growth @BracketDex.\n\nLook forward to having a great learning tenure with you while all of us @BracketDex support you to excel in your assignments.`;
       const closingLines = doc.splitTextToSize(closingText, contentW);
       doc.text(closingLines, margin, y);
-      y += (closingLines.length * 5.5) + 12;
+      y += (closingLines.length * 5.5) + 10;
 
       // Regards & Signatures
       doc.text('Regards,', margin, y);
       y += 6;
       doc.setFont('helvetica', 'bold');
-      doc.text('Daarshan S. Choudhari', margin, y);
+      doc.text('Darshan Choudhari', margin, y);
       y += 4.5;
       doc.setFont('helvetica', 'normal');
       doc.text('BracketDex Technologies', margin, y);
-      y += 15;
+      y += 14;
 
       // Acceptance Header
       doc.setFont('helvetica', 'bold');
@@ -244,7 +290,7 @@ export default function InternshipLetter() {
       const accText = `I am pleased to accept and agree with the engagement terms after reviewing and understanding the content of this Internship Letter.`;
       const accLines = doc.splitTextToSize(accText, contentW);
       doc.text(accLines, margin, y);
-      y += (accLines.length * 5.5) + 12;
+      y += (accLines.length * 5.5) + 10;
 
       // Accept Signatures lines
       doc.line(margin, y, margin + 60, y);
@@ -273,7 +319,7 @@ export default function InternshipLetter() {
     <div className="container mx-auto p-4 max-w-7xl">
       <PageHeader 
         title="Internship Letter Generator" 
-        subtitle="Quickly generate and download professional internship offer letters for interns & developers."
+        subtitle="Generate and download official internship offer letters directly from official document templates."
       />
 
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-6 mt-6">
@@ -283,7 +329,7 @@ export default function InternshipLetter() {
             <CardContent className="p-6 space-y-5">
               <div className="flex items-center gap-2 pb-3 border-b border-border">
                 <FileText className="h-5 w-5 text-primary" />
-                <h3 className="font-semibold text-lg">Letter Settings</h3>
+                <h3 className="font-semibold text-lg">Letter Details</h3>
               </div>
 
               <div className="space-y-4">
@@ -324,7 +370,7 @@ export default function InternshipLetter() {
                     <Input 
                       id="name" 
                       className="pl-9"
-                      placeholder="e.g. Darshan S. Choudhari" 
+                      placeholder="e.g. Atharva Badade" 
                       value={name} 
                       onChange={(e) => setName(e.target.value)}
                     />
@@ -332,13 +378,13 @@ export default function InternshipLetter() {
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="startDate" className="text-sm font-medium">Effective Date</Label>
+                  <Label htmlFor="startDate" className="text-sm font-medium">Effective Start Date</Label>
                   <div className="relative">
                     <Calendar className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
                     <Input 
                       id="startDate" 
                       className="pl-9"
-                      placeholder="e.g. July 15, 2026" 
+                      placeholder="e.g. 14/07/2026" 
                       value={startDate} 
                       onChange={(e) => setStartDate(e.target.value)}
                     />
@@ -378,10 +424,14 @@ export default function InternshipLetter() {
                 </div>
               </div>
 
-              <div className="pt-4 border-t border-border">
+              <div className="pt-4 border-t border-border space-y-2">
                 <Button className="w-full gap-2 shadow-sm font-medium" size="lg" onClick={handleDownloadPDF}>
                   <Download className="h-4.5 w-4.5" />
-                  Download Offer Letter
+                  Download Official PDF
+                </Button>
+                <Button variant="outline" className="w-full gap-2 font-medium" onClick={handleDownloadDOCX}>
+                  <FileCode className="h-4 w-4 text-blue-600" />
+                  Download Official DOCX
                 </Button>
               </div>
             </CardContent>
@@ -392,13 +442,13 @@ export default function InternshipLetter() {
         <div className="lg:col-span-3">
           <Card className="border border-border/80 shadow-md bg-stone-50 overflow-hidden">
             <div className="px-6 py-4 bg-white border-b border-border flex justify-between items-center">
-              <span className="font-semibold text-sm text-muted-foreground uppercase tracking-wider">Live Document Preview</span>
+              <span className="font-semibold text-sm text-muted-foreground uppercase tracking-wider">Official Document Preview</span>
               <span className="text-xs bg-green-50 text-green-700 px-2.5 py-1 rounded-full border border-green-200 flex items-center gap-1.5 font-medium">
-                <CheckCircle className="h-3 w-3" /> Ready
+                <CheckCircle className="h-3 w-3" /> Template Loaded
               </span>
             </div>
             
-            <CardContent className="p-8 md:p-12 overflow-y-auto max-h-[700px]">
+            <CardContent className="p-8 md:p-12 overflow-y-auto max-h-[720px]">
               {/* Letter Sheet */}
               <div className="bg-white p-8 md:p-10 border border-stone-200 shadow-sm rounded mx-auto max-w-2xl text-stone-800 font-serif leading-relaxed text-[13px] md:text-sm space-y-6">
                 
@@ -433,13 +483,7 @@ export default function InternshipLetter() {
                 <div className="space-y-2">
                   <div className="font-bold font-sans">Nature of Internship:</div>
                   <p>
-                    The internship offered is for a minimum period of <span className="font-semibold text-blue-600 font-sans">{duration || '___'}</span> days, where <span className="font-semibold text-blue-600 font-sans">{offlineDays || '___'}</span> days a week will be purely offline at our corporate office in Pune, while the remaining weekdays can be attended remotely.
-                  </p>
-                  <p>
-                    During your internship, you are expected to achieve certain outcomes/deliverables that will ensure the successful completion of your internship as per the internship plan filled in and submitted by you.
-                  </p>
-                  <p>
-                    These outcomes/deliverables are the same as per your self-learning plan provided by you.
+                    The internship offered is for a minimum period of <span className="font-semibold text-blue-600 font-sans">{duration || '90'}</span> days, During your internship, you are expected to achieve certain outcomes/deliverables that will ensure the successful completion of your internship as per the internship plan filled in daily via DexHub and submitted by you..
                   </p>
                 </div>
 
@@ -450,7 +494,7 @@ export default function InternshipLetter() {
                   <ul className="list-disc pl-5 space-y-1">
                     <li>This internship is purely on a pay-per-project basis; this does not involve any fixed payout unless declared upfront for any project or Client.</li>
                     <li>For handling the delivery of any Clients, we will declare a fixed payout, if any, for the particular assignment.</li>
-                    <li>On deputation assignments to our Clients, we will declare upfront additional payouts for the particular assignment, if any.</li>
+                    <li>On deputation assignments to our clients, we will declare upfront additional payouts for the particular assignment, if any.</li>
                   </ul>
                   
                   <div className="font-bold font-sans text-xs underline pt-2">Please Note:</div>
@@ -462,9 +506,9 @@ export default function InternshipLetter() {
                   </ul>
                 </div>
 
-                {/* Break Indicator for preview (not in PDF) */}
+                {/* Break Indicator */}
                 <div className="border-t border-dashed border-stone-300 my-8 pt-2 text-center font-sans text-[10px] text-stone-400 select-none">
-                  [ Page Break in Downloaded PDF ]
+                  [ Page Break ]
                 </div>
 
                 {/* Future */}
@@ -479,7 +523,7 @@ export default function InternshipLetter() {
                 <div className="space-y-2">
                   <div className="font-bold font-sans">Confidentiality:</div>
                   <p className="text-[11px] md:text-xs text-stone-600">
-                    Confidential and Proprietary Information. In the course of performing the Services, the Intern will be exposed to confidential and proprietary information of BracketDex Technologies. "Confidential Information" shall mean any data or information that is competitively sensitive material and not generally known to the public, including but not limited to information relating to development plans, marketing strategies, finance, operations, systems, proprietary concepts, documentation, reports, data, specifications, source code, object code, know-how, trade secrets, customer lists, customer relationships, supplier lists, pricing, business plans and internal performance results, technical information, designs, processes, or procedures which BracketDex Technologies considers confidential and proprietary.
+                    Confidential and Proprietary Information. In the course of performing the Services, the Intern will be exposed to confidential and proprietary information of BracketDex Technologies. "Confidential Information" shall mean any data or information that is competitively sensitive material and not generally known to the public...
                   </p>
                 </div>
 
@@ -487,14 +531,14 @@ export default function InternshipLetter() {
                 <div className="space-y-2">
                   <div className="font-bold font-sans">Restrictive Covenant:</div>
                   <p className="text-[11px] md:text-xs text-stone-600">
-                    BracketDex Technologies and its affiliated entities are engaged in the business of Technology, Software Development & Digital Product Engineering Services. The covenants contained in this paragraph are given and made by the Intern to induce the Company to engage the Intern under the terms of the internship Agreement...
+                    BracketDex Technologies and its affiliated entities are engaged in the business of Technology, Software Development & Digital Product Engineering Services...
                   </p>
                 </div>
 
                 {/* Regards */}
                 <div className="pt-6 font-sans">
                   <p className="mb-4">Regards,</p>
-                  <p className="font-bold text-stone-800">Daarshan S. Choudhari</p>
+                  <p className="font-bold text-stone-800">Darshan Choudhari</p>
                   <p className="text-xs text-stone-500">BracketDex Technologies</p>
                 </div>
 
@@ -507,8 +551,8 @@ export default function InternshipLetter() {
                   <div className="flex justify-between pt-6 text-xs text-stone-600">
                     <div className="space-y-1">
                       <div className="border-t border-stone-400 w-44 pt-1">Accepted By (Signature)</div>
-                      <div>Name: <span className="font-semibold text-stone-800">{name || '______________________'}</span></div>
-                      <div>Position: Intern</div>
+                      <div>Name of Signatory: <span className="font-semibold text-stone-800">{name || '______________________'}</span></div>
+                      <div>Position of Signatory: Intern</div>
                     </div>
                     <div className="space-y-1 text-right">
                       <div className="border-t border-stone-400 w-44 pt-1 ml-auto">Authorized Signatory</div>
