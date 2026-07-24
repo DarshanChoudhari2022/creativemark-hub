@@ -60,6 +60,7 @@ const ClientDetail = () => {
   const [editPayId, setEditPayId] = useState<string | null>(null);
   const [editPayForm, setEditPayForm] = useState({ invoiceNo: "", date: "", amount: 0, status: "Paid", notes: "", paymentMode: "UPI" as string, chequeNo: "", transactionId: "" });
   const [deletePayTarget, setDeletePayTarget] = useState<any | null>(null);
+  const [paySaving, setPaySaving] = useState(false);
 
   const fetchClient = useCallback(async () => {
     if (!id) return;
@@ -87,20 +88,23 @@ const ClientDetail = () => {
       supabase.from("client_meetings").select("*").eq("client_id", id).order("meeting_date", { ascending: false }).then(r => r.data || [], () => []),
     ]);
 
-    // Auto-compute Total Billed from invoices (BL- prefix or is_bill flag)
+    // Auto-compute Total Billed from invoices (BL- prefix, is_bill flag, or type === 'Bill')
     const billsArr = billsRes || [];
-    const invoices = billsArr.filter((b: any) => b.is_bill || (b.quotation_number || b.quote_number || "").startsWith("BL-"));
+    const invoices = billsArr.filter((b: any) => (b.is_bill || b.type === "Bill" || (b.quotation_number || b.quote_number || "").startsWith("BL-")) && b.status !== "Cancelled" && b.status !== "Draft");
     const computedBilled = invoices.reduce((s: number, b: any) => s + (b.grand_total || b.total_amount || 0), 0);
     const allBilled = billsArr.reduce((s: number, b: any) => s + (b.grand_total || b.total_amount || 0), 0);
-    const paidTotal = (paymentsRes || []).reduce((s: number, p: any) => s + (p.amount || 0), 0);
+    const paidTotalFromHistory = (paymentsRes || []).reduce((s: number, p: any) => s + (p.amount || 0), 0);
+    const paidTotalFromBills = invoices.reduce((s: number, b: any) => s + (b.amount_paid || 0), 0);
+    const paidTotal = Math.max(paidTotalFromHistory, paidTotalFromBills);
     const finalBilled = computedBilled > 0 ? computedBilled : (allBilled > 0 ? allBilled : (clientData.total_billed || 0));
+    const calculatedOutstanding = Math.max(0, finalBilled - paidTotal);
 
     setClient({
       ...clientData,
       totalBilled: finalBilled,
-      outstanding: finalBilled > 0 ? Math.max(0, finalBilled - paidTotal) : (clientData.outstanding || 0),
+      outstanding: calculatedOutstanding,
       monthlyRetainer: clientData.monthly_retainer || 0,
-      paymentStatus: clientData.payment_status || "Current",
+      paymentStatus: calculatedOutstanding <= 0 ? "Paid" : (clientData.payment_status || "Overdue"),
       services: servicesRes || [],
       shoots: shootsRes || [],
       posts: postsRes || [],
@@ -197,9 +201,24 @@ const ClientDetail = () => {
       // 1. Fetch all payments recorded for this client
       const { data: allPayments } = await supabase
         .from("payment_history")
-        .select("amount")
+        .select("id, amount, date, invoice_no, transaction_id")
         .eq("client_id", clientId);
-      const totalPaid = (allPayments || []).reduce((s: number, p: any) => s + (Number(p.amount) || 0), 0);
+
+      // Deduplicate payments if duplicates were created
+      const uniquePayments: any[] = [];
+      (allPayments || []).forEach((p: any) => {
+        const normInv = (p.invoice_no || "").replace(/[\s\-_]/g, "").toLowerCase();
+        const isDup = uniquePayments.some((u: any) => {
+          const uInv = (u.invoice_no || "").replace(/[\s\-_]/g, "").toLowerCase();
+          const matchInv = normInv && uInv ? normInv === uInv : true;
+          const matchAmt = Math.abs(Number(u.amount) - Number(p.amount)) < 0.01;
+          const matchDate = u.date === p.date;
+          return matchInv && matchAmt && matchDate;
+        });
+        if (!isDup) uniquePayments.push(p);
+      });
+
+      const totalPaid = uniquePayments.reduce((s: number, p: any) => s + (Number(p.amount) || 0), 0);
 
       // 2. Fetch all bills for this client
       const { data: allClientBills } = await supabase
@@ -209,7 +228,7 @@ const ClientDetail = () => {
         .order("created_at", { ascending: true });
 
       const clientBills = (allClientBills || []).filter(
-        (b: any) => b.is_bill || b.type === "Bill" || (b.quotation_number || b.quote_number || "").startsWith("BL-")
+        (b: any) => (b.is_bill || b.type === "Bill" || (b.quotation_number || b.quote_number || "").startsWith("BL-")) && b.status !== "Cancelled" && b.status !== "Draft"
       );
 
       const totalBilled = clientBills.reduce((s: number, b: any) => s + (b.grand_total || b.total_amount || 0), 0);
@@ -245,72 +264,80 @@ const ClientDetail = () => {
 
   const handleAddPayment = async () => {
     if (!payForm.amount || !payForm.date) return toast.error("Amount and date required");
+    if (paySaving) return;
 
-    const invNo = payForm.invoiceNo || "";
-    const normInv = invNo.replace(/[\s\-_]/g, "").toLowerCase();
+    setPaySaving(true);
+    try {
+      const invNo = payForm.invoiceNo || "";
+      const normInv = invNo.replace(/[\s\-_]/g, "").toLowerCase();
 
-    // Prevent duplicate entries in payment_history
-    const { data: existingPayments } = await supabase
-      .from("payment_history")
-      .select("id, amount, date, invoice_no")
-      .eq("client_id", id);
+      // Prevent duplicate entries in payment_history
+      const { data: existingPayments } = await supabase
+        .from("payment_history")
+        .select("id, amount, date, invoice_no")
+        .eq("client_id", id);
 
-    const isDuplicate = (existingPayments || []).some((ep: any) => 
-      normInv && (ep.invoice_no || "").replace(/[\s\-_]/g, "").toLowerCase() === normInv &&
-      Number(ep.amount) === Number(payForm.amount) &&
-      ep.date === payForm.date
-    );
+      const isDuplicate = (existingPayments || []).some((ep: any) => {
+        const epInv = (ep.invoice_no || "").replace(/[\s\-_]/g, "").toLowerCase();
+        const matchInv = normInv && epInv ? epInv === normInv : true;
+        const matchAmount = Math.abs(Number(ep.amount) - Number(payForm.amount)) < 0.01;
+        const matchDate = ep.date === payForm.date;
+        return matchInv && matchAmount && matchDate;
+      });
 
-    if (isDuplicate) {
-      toast.info("Payment for this invoice & date is already recorded.");
-      setPayOpen(false);
-      return;
-    }
-
-    const { error } = await supabase.from('payment_history').insert({
-      client_id: id,
-      invoice_no: payForm.invoiceNo,
-      date: payForm.date,
-      amount: payForm.amount,
-      status: payForm.status,
-      payment_mode: payForm.paymentMode,
-      cheque_no: payForm.chequeNo || null,
-      transaction_id: payForm.transactionId || null,
-      notes: payForm.notes
-    });
-    if (error) return toast.error(error.message);
-    
-    // Sync client outstanding and quotations bills
-    if (id) await syncClientPaymentsAndQuotations(id);
-
-    const savedForm = { ...payForm };
-    const effectiveBilled = (client.totalBilled && client.totalBilled > 0)
-      ? client.totalBilled
-      : totalReceived + Number(payForm.amount);
-
-    toast.success("Payment recorded! ✅", {
-      action: {
-        label: "Generate Receipt",
-        onClick: () => {
-          generateReceiptPDF({
-            clientName: client.name,
-            invoiceNo: savedForm.invoiceNo,
-            date: savedForm.date,
-            amount: savedForm.amount,
-            paymentMode: savedForm.paymentMode,
-            chequeNo: savedForm.chequeNo,
-            transactionId: savedForm.transactionId,
-            notes: savedForm.notes,
-            totalBilled: effectiveBilled,
-            totalPaid: totalReceived + savedForm.amount,
-            balanceDue: Math.max(0, effectiveBilled - totalReceived - savedForm.amount),
-          });
-        }
+      if (isDuplicate) {
+        toast.info("Payment for this amount & date is already recorded.");
+        setPayOpen(false);
+        return;
       }
-    });
-    setPayOpen(false);
-    setPayForm({ invoiceNo: "", date: "", amount: 0, status: "Paid", notes: "", paymentMode: "UPI", chequeNo: "", transactionId: "" });
-    fetchClient();
+
+      const { error } = await supabase.from('payment_history').insert({
+        client_id: id,
+        invoice_no: payForm.invoiceNo || null,
+        date: payForm.date,
+        amount: Number(payForm.amount),
+        status: payForm.status,
+        payment_mode: payForm.paymentMode,
+        cheque_no: payForm.chequeNo || null,
+        transaction_id: payForm.transactionId || null,
+        notes: payForm.notes || null
+      });
+      if (error) return toast.error(error.message);
+      
+      // Sync client outstanding and quotations bills
+      if (id) await syncClientPaymentsAndQuotations(id);
+
+      const savedForm = { ...payForm };
+      const effectiveBilled = (client.totalBilled && client.totalBilled > 0)
+        ? client.totalBilled
+        : totalReceived + Number(payForm.amount);
+
+      toast.success("Payment recorded! ✅", {
+        action: {
+          label: "Generate Receipt",
+          onClick: () => {
+            generateReceiptPDF({
+              clientName: client.name,
+              invoiceNo: savedForm.invoiceNo,
+              date: savedForm.date,
+              amount: savedForm.amount,
+              paymentMode: savedForm.paymentMode,
+              chequeNo: savedForm.chequeNo,
+              transactionId: savedForm.transactionId,
+              notes: savedForm.notes,
+              totalBilled: effectiveBilled,
+              totalPaid: totalReceived + savedForm.amount,
+              balanceDue: Math.max(0, effectiveBilled - totalReceived - savedForm.amount),
+            });
+          }
+        }
+      });
+      setPayOpen(false);
+      setPayForm({ invoiceNo: "", date: "", amount: 0, status: "Paid", notes: "", paymentMode: "UPI", chequeNo: "", transactionId: "" });
+      fetchClient();
+    } finally {
+      setPaySaving(false);
+    }
   };
 
   const handleAddService = async () => {
@@ -458,10 +485,34 @@ const ClientDetail = () => {
   };
 
 
-  const totalReceived = useMemo(() => {
-    if (!client?.paymentHistory) return 0;
-    return client.paymentHistory.reduce((s: number, p: any) => s + (p.amount || 0), 0);
+  const clientInvoices = useMemo(() => {
+    if (!client?.bills) return [];
+    return client.bills.filter((b: any) => (b.is_bill || b.type === "Bill" || (b.quotation_number || b.quote_number || "").startsWith("BL-")) && b.status !== "Cancelled" && b.status !== "Draft");
+  }, [client?.bills]);
+
+  const uniquePaymentHistory = useMemo(() => {
+    const list = client?.paymentHistory || [];
+    const unique: any[] = [];
+    for (const p of list) {
+      const normInv = (p.invoice_no || "").replace(/[\s\-_]/g, "").toLowerCase();
+      const isDup = unique.some((u: any) => {
+        const uInv = (u.invoice_no || "").replace(/[\s\-_]/g, "").toLowerCase();
+        const matchInv = normInv && uInv ? normInv === uInv : true;
+        const matchAmt = Math.abs(Number(u.amount) - Number(p.amount)) < 0.01;
+        const matchDate = u.date === p.date;
+        return matchInv && matchAmt && matchDate;
+      });
+      if (!isDup) unique.push(p);
+    }
+    return unique;
   }, [client?.paymentHistory]);
+
+  const totalReceived = useMemo(() => {
+    if (!client) return 0;
+    const historyPaid = uniquePaymentHistory.reduce((s: number, p: any) => s + (p.amount || 0), 0);
+    const billsPaid = clientInvoices.reduce((s: number, b: any) => s + (b.amount_paid || 0), 0);
+    return Math.max(historyPaid, billsPaid);
+  }, [client, clientInvoices, uniquePaymentHistory]);
 
   const assigned = useMemo(() => {
     if (!client?.assignedEmployees || !employees) return [];
@@ -902,7 +953,7 @@ const ClientDetail = () => {
                   )}
                   <div><Label>Notes</Label><Textarea value={payForm.notes} onChange={e => setPayForm(p => ({ ...p, notes: e.target.value }))} placeholder="e.g. Partial payment for April services" /></div>
                 </div>
-                <DialogFooter><Button onClick={handleAddPayment}>Save & Record Payment</Button></DialogFooter>
+                <DialogFooter><Button onClick={handleAddPayment} disabled={paySaving}>{paySaving ? "Saving..." : "Save & Record Payment"}</Button></DialogFooter>
               </DialogContent>
             </Dialog>
 
@@ -945,41 +996,93 @@ const ClientDetail = () => {
 
           {/* Bill Summary */}
           <div className="grid grid-cols-3 gap-3 mb-4">
-            <Card className="p-3 text-center"><div className="text-xs text-muted-foreground">Total Billed</div><div className="text-lg font-bold">{formatINR(client.totalBilled)}</div></Card>
-            <Card className="p-3 text-center bg-green-50"><div className="text-xs text-muted-foreground">Received</div><div className="text-lg font-bold text-green-600">{formatINR(totalReceived)}</div></Card>
-            <Card className="p-3 text-center"><div className="text-xs text-muted-foreground">Pending</div><div className={`text-lg font-bold ${client.outstanding > 0 ? "text-red-600" : "text-green-600"}`}>{formatINR(client.outstanding)}</div></Card>
+            <Card className="p-3 text-center"><div className="text-xs text-muted-foreground font-medium">Total Billed</div><div className="text-lg font-bold">{formatINR(client.totalBilled)}</div></Card>
+            <Card className="p-3 text-center bg-green-50"><div className="text-xs text-muted-foreground font-medium">Received</div><div className="text-lg font-bold text-green-600">{formatINR(totalReceived)}</div></Card>
+            <Card className="p-3 text-center"><div className="text-xs text-muted-foreground font-medium">Pending Dues</div><div className={`text-lg font-bold ${client.outstanding > 0 ? "text-red-600" : "text-green-600"}`}>{formatINR(client.outstanding)}</div></Card>
           </div>
 
-          <Card>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Invoice #</TableHead><TableHead>Date</TableHead><TableHead className="text-right">Amount</TableHead><TableHead>Mode</TableHead><TableHead>Status</TableHead><TableHead>Notes</TableHead><TableHead className="text-right">Receipt</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {(client.paymentHistory || []).length > 0 ? (client.paymentHistory || []).map((entry: any, i: number) => (
-                  <TableRow key={entry.id || i}>
-                    <TableCell className="font-mono font-semibold text-sm">{entry.invoice_no || entry.invoiceNo || "—"}</TableCell>
-                    <TableCell className="font-mono text-xs">{formatDateDDMMYYYY(new Date(entry.date))}</TableCell>
-                    <TableCell className="text-right font-semibold">{formatINR(entry.amount)}</TableCell>
-                    <TableCell><Badge variant="outline" className="text-[10px]">{entry.payment_mode || entry.paymentMode || "Cash"}</Badge></TableCell>
-                    <TableCell><PaymentBadge status={entry.status} /></TableCell>
-                    <TableCell className="text-xs text-muted-foreground max-w-xs truncate">{entry.notes || "—"}</TableCell>
-                    <TableCell className="text-right">
-                      <div className="flex items-center justify-end gap-1">
-                        <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => openEditPayment(entry)}><Edit2 className="h-3 w-3" /></Button>
-                        <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => handleGenerateReceipt(entry)}><Download className="h-3 w-3 mr-1" />Receipt</Button>
-                        <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive hover:bg-destructive/10" onClick={() => setDeletePayTarget(entry)} title="Delete payment"><Trash2 className="h-3.5 w-3.5" /></Button>
-                      </div>
-                    </TableCell>
+          {/* Bills & Invoices Section */}
+          <div className="mb-6 space-y-2">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-sm text-foreground flex items-center gap-1.5">
+                <FileText className="h-4 w-4 text-primary" />
+                Invoices & Bills Breakdown
+              </h3>
+              <span className="text-xs text-muted-foreground font-mono">{clientInvoices.length} bill(s)</span>
+            </div>
+            <Card>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Bill / Invoice #</TableHead>
+                    <TableHead>Date</TableHead>
+                    <TableHead className="text-right">Total Billed</TableHead>
+                    <TableHead className="text-right">Amount Paid</TableHead>
+                    <TableHead className="text-right">Pending Amount</TableHead>
+                    <TableHead>Status</TableHead>
                   </TableRow>
-                )) : (
-                  <TableRow><TableCell colSpan={7} className="text-center py-6 text-muted-foreground">No payment records</TableCell></TableRow>
-                )}
-              </TableBody>
-            </Table>
-          </Card>
+                </TableHeader>
+                <TableBody>
+                  {clientInvoices.length > 0 ? clientInvoices.map((bill: any) => {
+                    const billTotal = bill.grand_total || bill.total_amount || 0;
+                    const billPaid = bill.amount_paid || 0;
+                    const billPending = Math.max(0, billTotal - billPaid);
+                    return (
+                      <TableRow key={bill.id}>
+                        <TableCell className="font-mono font-semibold text-sm">{bill.quote_number || bill.quotation_number || "—"}</TableCell>
+                        <TableCell className="font-mono text-xs">{bill.date ? formatDateDDMMYYYY(new Date(bill.date)) : "—"}</TableCell>
+                        <TableCell className="text-right font-semibold">{formatINR(billTotal)}</TableCell>
+                        <TableCell className="text-right text-green-600 font-semibold">{formatINR(billPaid)}</TableCell>
+                        <TableCell className={`text-right font-extrabold ${billPending > 0 ? "text-red-600" : "text-green-600"}`}>{formatINR(billPending)}</TableCell>
+                        <TableCell>
+                          <PaymentBadge status={billPending <= 0 ? "Paid" : (bill.status || "Overdue")} />
+                        </TableCell>
+                      </TableRow>
+                    );
+                  }) : (
+                    <TableRow><TableCell colSpan={6} className="text-center py-6 text-muted-foreground">No bills recorded for this client</TableCell></TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            </Card>
+          </div>
+
+          <div className="space-y-2">
+            <h3 className="font-bold text-sm text-foreground flex items-center gap-1.5">
+              <Wallet className="h-4 w-4 text-primary" />
+              Payment History / Received Transactions
+            </h3>
+            <Card>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Invoice #</TableHead><TableHead>Date</TableHead><TableHead className="text-right">Amount</TableHead><TableHead>Mode</TableHead><TableHead>Status</TableHead><TableHead>Notes</TableHead><TableHead className="text-right">Receipt</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {uniquePaymentHistory.length > 0 ? uniquePaymentHistory.map((entry: any, i: number) => (
+                    <TableRow key={entry.id || i}>
+                      <TableCell className="font-mono font-semibold text-sm">{entry.invoice_no || entry.invoiceNo || "—"}</TableCell>
+                      <TableCell className="font-mono text-xs">{formatDateDDMMYYYY(new Date(entry.date))}</TableCell>
+                      <TableCell className="text-right font-semibold">{formatINR(entry.amount)}</TableCell>
+                      <TableCell><Badge variant="outline" className="text-[10px]">{entry.payment_mode || entry.paymentMode || "Cash"}</Badge></TableCell>
+                      <TableCell><PaymentBadge status={entry.status} /></TableCell>
+                      <TableCell className="text-xs text-muted-foreground max-w-xs truncate">{entry.notes || "—"}</TableCell>
+                      <TableCell className="text-right">
+                        <div className="flex items-center justify-end gap-1">
+                          <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => openEditPayment(entry)}><Edit2 className="h-3 w-3" /></Button>
+                          <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => handleGenerateReceipt(entry)}><Download className="h-3 w-3 mr-1" />Receipt</Button>
+                          <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive hover:bg-destructive/10" onClick={() => setDeletePayTarget(entry)} title="Delete payment"><Trash2 className="h-3.5 w-3.5" /></Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  )) : (
+                    <TableRow><TableCell colSpan={7} className="text-center py-6 text-muted-foreground">No payment records</TableCell></TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            </Card>
+          </div>
         </TabsContent>
       </Tabs>
 

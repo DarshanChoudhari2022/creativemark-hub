@@ -105,11 +105,13 @@ const Clients = () => {
 
     return clientsData.map(c => {
       const clientBills = billsByClient.get(c.id) || [];
-      const invoices = clientBills.filter((b: any) => b.is_bill || b.type === "Bill" || (b.quotation_number || b.quote_number || "").startsWith("BL-"));
+      const invoices = clientBills.filter((b: any) => (b.is_bill || b.type === "Bill" || (b.quotation_number || b.quote_number || "").startsWith("BL-")) && b.status !== "Cancelled" && b.status !== "Draft");
       const totalBilled = invoices.reduce((s: number, b: any) => s + (b.grand_total || b.total_amount || 0), 0);
 
       const clientPayments = paymentsByClient.get(c.id) || [];
-      const totalPaid = clientPayments.reduce((s: number, p: any) => s + (p.amount || 0), 0);
+      const historyPaid = clientPayments.reduce((s: number, p: any) => s + (p.amount || 0), 0);
+      const billsPaid = invoices.reduce((s: number, b: any) => s + (b.amount_paid || 0), 0);
+      const totalPaid = Math.max(historyPaid, billsPaid);
 
       const outstanding = totalBilled > 0 ? Math.max(0, totalBilled - totalPaid) : (c.outstanding || 0);
       const assignments = assignmentsByClient.get(c.id) || [];

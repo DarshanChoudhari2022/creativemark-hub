@@ -125,17 +125,17 @@ const Financials = () => {
     },
   });
 
-  // Single source of truth: quotations table (type='Bill') — exact sum of amount_paid
-  const allBills = quotations?.filter(q => q.type === "Bill" && q.status !== "Cancelled" && q.status !== "Draft") || [];
+  // Single source of truth: quotations table (type='Bill' or is_bill or BL- prefix) — exact sum of amount_paid and grand_total
+  const allBills = quotations?.filter(q => (q.type === "Bill" || q.is_bill || (q.quotation_number || q.quote_number || "").startsWith("BL-")) && q.status !== "Cancelled" && q.status !== "Draft") || [];
   const totalRevenue = allBills.reduce((acc, q) => acc + (q.amount_paid || 0), 0);
 
-  const totalBilled = allBills.reduce((acc, q) => acc + (q.grand_total || 0), 0);
-  const totalOutstanding = allBills.filter(q => q.status !== "Paid").reduce((acc, q) => acc + ((q.grand_total || 0) - (q.amount_paid || 0)), 0);
+  const totalBilled = allBills.reduce((acc, q) => acc + (q.grand_total || q.total_amount || 0), 0);
+  const totalOutstanding = allBills.reduce((acc, q) => acc + Math.max(0, (q.grand_total || q.total_amount || 0) - (q.amount_paid || 0)), 0);
   const totalExpenses = expenses?.reduce((acc, e) => acc + (Number(e.amount) || 0), 0) || 0;
   const netProfit = totalRevenue - totalExpenses;
   const profitMargin = totalRevenue > 0 ? (netProfit / totalRevenue) * 100 : 0;
   
-  const unpaidCount = allBills.filter(q => q.status !== "Paid").length;
+  const unpaidCount = allBills.filter(q => (q.grand_total || q.total_amount || 0) - (q.amount_paid || 0) > 0 && q.status !== "Paid").length;
 
   // Charts Data — uses allBills & payments as source of truth
   const getMonthlyData = () => {

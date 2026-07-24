@@ -94,9 +94,9 @@ const Dashboard = () => {
     fetchAll();
   }, []);
 
-  // ── Single source of truth: quotations table (type='Bill') — exact sum of amount_paid ──
+  // ── Single source of truth: quotations table — exact sum of amount_paid & grand_total ──
   const allBills = useMemo(() => 
-    quotations.filter(q => q.type === "Bill" && q.status !== "Cancelled" && q.status !== "Draft"),
+    quotations.filter(q => (q.type === "Bill" || q.is_bill || (q.quotation_number || q.quote_number || "").startsWith("BL-")) && q.status !== "Cancelled" && q.status !== "Draft"),
   [quotations]);
 
   const totalReceived = useMemo(() => 
@@ -104,9 +104,7 @@ const Dashboard = () => {
   [allBills]);
 
   const totalOutstanding = useMemo(() => 
-    allBills
-      .filter(q => q.status !== "Paid")
-      .reduce((s, q) => s + ((q.grand_total || 0) - (q.amount_paid || 0)), 0),
+    allBills.reduce((s, q) => s + Math.max(0, (q.grand_total || q.total_amount || 0) - (q.amount_paid || 0)), 0),
   [allBills]);
   
   const totalDistributed = useMemo(() => 

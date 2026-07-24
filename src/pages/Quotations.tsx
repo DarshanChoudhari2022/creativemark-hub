@@ -638,11 +638,13 @@ const Quotations = () => {
         .select("id, amount, date, invoice_no")
         .eq("client_id", payBillTarget.client_id);
 
-      const isDuplicate = (existingPayments || []).some((ep: any) => 
-        normInv && (ep.invoice_no || "").replace(/[\s\-_]/g, "").toLowerCase() === normInv &&
-        Number(ep.amount) === Number(billPayForm.amount) &&
-        ep.date === billPayForm.date
-      );
+      const isDuplicate = (existingPayments || []).some((ep: any) => {
+        const epInv = (ep.invoice_no || "").replace(/[\s\-_]/g, "").toLowerCase();
+        const matchInv = normInv && epInv ? epInv === normInv : true;
+        const matchAmount = Math.abs(Number(ep.amount) - Number(billPayForm.amount)) < 0.01;
+        const matchDate = ep.date === billPayForm.date;
+        return matchInv && matchAmount && matchDate;
+      });
 
       if (!isDuplicate) {
         await supabase.from("payment_history").insert({
@@ -666,7 +668,7 @@ const Quotations = () => {
         .select("grand_total, total_amount, is_bill, type, quotation_number, quote_number, amount_paid")
         .eq("client_id", payBillTarget.client_id);
 
-      const invoices = (allClientBills || []).filter((b: any) => b.is_bill || b.type === "Bill" || (b.quotation_number || b.quote_number || "").startsWith("BL-"));
+      const invoices = (allClientBills || []).filter((b: any) => (b.is_bill || b.type === "Bill" || (b.quotation_number || b.quote_number || "").startsWith("BL-")) && b.status !== "Cancelled" && b.status !== "Draft");
       const totalBilled = invoices.reduce((s: number, b: any) => s + (b.grand_total || b.total_amount || 0), 0);
       const totalPaid = invoices.reduce((s: number, b: any) => s + (b.amount_paid || 0), 0);
       const outstanding = Math.max(0, totalBilled - totalPaid);

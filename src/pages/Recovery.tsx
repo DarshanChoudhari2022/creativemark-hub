@@ -54,29 +54,36 @@ const Recovery = () => {
 
   const fetchRecoveries = async () => {
     setLoading(true);
-    // Get all bills (type = 'Bill')
+    // Get all bills
     const { data: bills } = await supabase
       .from("quotations")
       .select("*")
-      .eq("type", "Bill")
       .order("created_at", { ascending: false });
 
+    const validBills = (bills || []).filter((b: any) =>
+      (b.is_bill || b.type === "Bill" || (b.quotation_number || b.quote_number || "").startsWith("BL-")) &&
+      b.status !== "Cancelled" && b.status !== "Draft"
+    );
+
     const now = Date.now();
-    const rows: RecoveryRow[] = (bills || []).map(b => {
+    const rows: RecoveryRow[] = validBills.map(b => {
       const dueDate = b.due_date ? new Date(b.due_date) : new Date(b.date || b.created_at);
-      const daysOverdue = b.status === "Paid" ? 0 : Math.max(0, Math.floor((now - dueDate.getTime()) / 86400000));
-      const amountPaid = b.status === "Paid" ? (b.grand_total || 0) : (b.amount_paid || 0);
+      const totalAmount = b.grand_total || b.total_amount || 0;
+      const amountPaid = b.status === "Paid" ? totalAmount : (b.amount_paid || 0);
+      const pendingAmount = Math.max(0, totalAmount - amountPaid);
+      const isFullyPaid = b.status === "Paid" || pendingAmount <= 0;
+      const daysOverdue = isFullyPaid ? 0 : Math.max(0, Math.floor((now - dueDate.getTime()) / 86400000));
 
       return {
         id: b.id,
         clientName: b.client_name || "Unknown",
-        invoiceNo: b.quote_number || "",
+        invoiceNo: b.quote_number || b.quotation_number || "",
         invoiceDate: b.date || "",
         dueDate: b.due_date || b.date || "",
-        amountDue: b.grand_total || 0,
-        amountPaid,
+        amountDue: totalAmount,
+        amountPaid: isFullyPaid ? totalAmount : amountPaid,
         daysOverdue,
-        received: b.status === "Paid",
+        received: isFullyPaid,
         contact: b.client_phone || "",
         email: b.client_email || "",
         whatsapp: b.client_phone || "",
@@ -137,26 +144,41 @@ const Recovery = () => {
     const { data: qData } = await supabase.from("quotations").select("client_id").eq("id", recovery.id).single();
     const clientId = qData?.client_id || null;
 
-    // Record in payment_history with full mode details
-    await supabase.from("payment_history").insert({
-      client_id: clientId,
-      invoice_no: recovery.invoiceNo,
-      date: new Date().toISOString().slice(0, 10),
-      amount,
-      status: "Paid",
-      payment_mode: payMode,
-      cheque_no: chequeNo || null,
-      transaction_id: txnId || null,
-      notes: `${fullyPaid ? "Full" : "Partial"} payment against ${recovery.invoiceNo} via ${payMode}${chequeNo ? ` (Cheque: ${chequeNo})` : ""}${txnId ? ` (Txn: ${txnId})` : ""}`,
-    });
+    // Record in payment_history with full mode details (prevent duplicate entry)
+    if (clientId) {
+      const todayDate = new Date().toISOString().slice(0, 10);
+      const normInv = (recovery.invoiceNo || "").replace(/[\s\-_]/g, "").toLowerCase();
+      const { data: existingPayments } = await supabase.from("payment_history").select("id, amount, date, invoice_no").eq("client_id", clientId);
+      const isDup = (existingPayments || []).some((ep: any) => {
+        const epInv = (ep.invoice_no || "").replace(/[\s\-_]/g, "").toLowerCase();
+        const matchInv = normInv && epInv ? epInv === normInv : true;
+        const matchAmt = Math.abs(Number(ep.amount) - Number(amount)) < 0.01;
+        const matchDate = ep.date === todayDate;
+        return matchInv && matchAmt && matchDate;
+      });
+      if (!isDup) {
+        await supabase.from("payment_history").insert({
+          client_id: clientId,
+          invoice_no: recovery.invoiceNo,
+          date: todayDate,
+          amount,
+          status: "Paid",
+          payment_mode: payMode,
+          cheque_no: chequeNo || null,
+          transaction_id: txnId || null,
+          notes: `${fullyPaid ? "Full" : "Partial"} payment against ${recovery.invoiceNo} via ${payMode}${chequeNo ? ` (Cheque: ${chequeNo})` : ""}${txnId ? ` (Txn: ${txnId})` : ""}`,
+        });
+      }
+    }
 
     // Sync client outstanding across all bills
     if (clientId) {
-      const { data: allBills } = await supabase.from("quotations").select("grand_total, amount_paid").eq("client_id", clientId).eq("type", "Bill");
+      const { data: allBills } = await supabase.from("quotations").select("grand_total, total_amount, amount_paid, is_bill, type, quotation_number, quote_number, status").eq("client_id", clientId);
       if (allBills) {
-        const totalBilled = allBills.reduce((s: number, b: any) => s + (b.grand_total || 0), 0);
-        const totalPaidAll = allBills.reduce((s: number, b: any) => s + (b.amount_paid || 0), 0);
-        await supabase.from("clients").update({ total_billed: totalBilled, outstanding: totalBilled - totalPaidAll }).eq("id", clientId);
+        const clientInvoices = allBills.filter((b: any) => (b.is_bill || b.type === "Bill" || (b.quotation_number || b.quote_number || "").startsWith("BL-")) && b.status !== "Cancelled" && b.status !== "Draft");
+        const totalBilled = clientInvoices.reduce((s: number, b: any) => s + (b.grand_total || b.total_amount || 0), 0);
+        const totalPaidAll = clientInvoices.reduce((s: number, b: any) => s + (b.amount_paid || 0), 0);
+        await supabase.from("clients").update({ total_billed: totalBilled, outstanding: Math.max(0, totalBilled - totalPaidAll) }).eq("id", clientId);
       }
     }
 
