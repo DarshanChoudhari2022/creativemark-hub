@@ -90,12 +90,31 @@ export interface UnifiedTransaction {
   isStandalone?: boolean;
 }
 
+export interface UnifiedPendingItem {
+  id: string;
+  quotationId: string | null;
+  clientId: string | null;
+  clientName: string;
+  clientPhone?: string;
+  clientEmail?: string;
+  invoiceNo: string;
+  date: string;
+  dueDate: string;
+  daysOverdue: number;
+  totalAmount: number;
+  amountPaid: number;
+  pendingAmount: number;
+  status: string;
+  type: "Bill" | "Quotation" | "Client Dues";
+}
+
 export interface UnifiedRevenueSummary {
   allBills: any[];
   totalBilled: number;
   totalReceived: number;
   totalOutstanding: number;
   paymentTransactions: UnifiedTransaction[];
+  pendingItems: UnifiedPendingItem[];
 }
 
 /**
@@ -218,8 +237,117 @@ export function calculateUnifiedRevenue(
   // Sort descending by date
   txns.sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
 
+  // Track all pending items (bills, active unpaid quotations, client dues)
+  const pendingItems: UnifiedPendingItem[] = [];
+  const clientBillsPendingMap = new Map<string, number>();
+  const now = Date.now();
+
+  // 1. Pending from active Bills
+  allBills.forEach((q: any) => {
+    const total = Number(q.grand_total || q.total_amount || 0);
+    const paid = getBillPaidAmount(q, paymentHistory);
+    const balance = getBillBalance(q, paymentHistory);
+    const isPaid = q.status === "Paid" || balance <= 0;
+
+    if (!isPaid && balance > 0) {
+      const dueDate = q.due_date ? new Date(q.due_date) : (q.date ? new Date(q.date) : new Date(q.created_at || now));
+      const daysOverdue = Math.max(0, Math.floor((now - dueDate.getTime()) / 86400000));
+      const clientName = clientMap.get(q.client_id) || q.client_name || "Client";
+
+      pendingItems.push({
+        id: `bill-${q.id}`,
+        quotationId: q.id,
+        clientId: q.client_id || null,
+        clientName,
+        clientPhone: q.client_phone || "",
+        clientEmail: q.client_email || "",
+        invoiceNo: q.quote_number || q.quotation_number || "Bill",
+        date: q.date || q.created_at || "",
+        dueDate: q.due_date || q.date || "",
+        daysOverdue,
+        totalAmount: total,
+        amountPaid: paid,
+        pendingAmount: balance,
+        status: daysOverdue > 0 ? "Overdue" : (paid > 0 ? "Partial" : (q.status || "Pending")),
+        type: "Bill",
+      });
+
+      if (q.client_id) {
+        clientBillsPendingMap.set(q.client_id, (clientBillsPendingMap.get(q.client_id) || 0) + balance);
+      }
+    }
+  });
+
+  // 2. Pending from active Quotations (sent, approved, or pending status that aren't marked as bills)
+  (quotations || []).forEach((q: any) => {
+    if (isBill(q) || q.status === "Cancelled" || q.status === "Draft" || q.status === "Paid") return;
+    const total = Number(q.grand_total || q.total_amount || 0);
+    const paid = Number(q.amount_paid || 0);
+    const balance = Math.max(0, total - paid);
+
+    if (balance > 0) {
+      const dueDate = q.valid_until ? new Date(q.valid_until) : (q.date ? new Date(q.date) : new Date(q.created_at || now));
+      const daysOverdue = Math.max(0, Math.floor((now - dueDate.getTime()) / 86400000));
+      const clientName = clientMap.get(q.client_id) || q.client_name || "Client";
+
+      pendingItems.push({
+        id: `quote-${q.id}`,
+        quotationId: q.id,
+        clientId: q.client_id || null,
+        clientName,
+        clientPhone: q.client_phone || "",
+        clientEmail: q.client_email || "",
+        invoiceNo: q.quote_number || q.quotation_number || "Quotation",
+        date: q.date || q.created_at || "",
+        dueDate: q.valid_until || q.date || "",
+        daysOverdue,
+        totalAmount: total,
+        amountPaid: paid,
+        pendingAmount: balance,
+        status: daysOverdue > 0 ? "Overdue" : (paid > 0 ? "Partial" : (q.status || "Sent")),
+        type: "Quotation",
+      });
+
+      if (q.client_id) {
+        clientBillsPendingMap.set(q.client_id, (clientBillsPendingMap.get(q.client_id) || 0) + balance);
+      }
+    }
+  });
+
+  // 3. Pending from direct Client Dues (opening balance or ledger dues not linked to a specific bill)
+  (clients || []).forEach((c: any) => {
+    const directOutstanding = Number(c.outstanding || 0);
+    const billedPending = clientBillsPendingMap.get(c.id) || 0;
+    if (directOutstanding > billedPending + 0.01) {
+      const extraDue = directOutstanding - billedPending;
+      pendingItems.push({
+        id: `client-${c.id}`,
+        quotationId: null,
+        clientId: c.id,
+        clientName: c.name || c.organization || "Client",
+        clientPhone: c.phone || c.whatsapp || "",
+        clientEmail: c.email || "",
+        invoiceNo: "Opening Balance / Ledger",
+        date: c.created_at || "",
+        dueDate: "",
+        daysOverdue: 0,
+        totalAmount: Number(c.total_billed || directOutstanding),
+        amountPaid: Math.max(0, Number(c.total_billed || directOutstanding) - extraDue),
+        pendingAmount: extraDue,
+        status: c.payment_status || "Pending",
+        type: "Client Dues",
+      });
+    }
+  });
+
+  // Sort descending by days overdue, then by pending amount
+  pendingItems.sort((a, b) => {
+    if (b.daysOverdue !== a.daysOverdue) return b.daysOverdue - a.daysOverdue;
+    return b.pendingAmount - a.pendingAmount;
+  });
+
   const totalReceived = txns.reduce((s, t) => s + t.amount, 0);
-  const totalOutstanding = allBills.reduce((s, q) => s + getBillBalance(q, paymentHistory), 0);
+  const totalOutstanding = pendingItems.reduce((s, item) => s + item.pendingAmount, 0);
 
   return {
     allBills,
@@ -227,6 +355,7 @@ export function calculateUnifiedRevenue(
     totalReceived,
     totalOutstanding,
     paymentTransactions: txns,
+    pendingItems,
   };
 }
 

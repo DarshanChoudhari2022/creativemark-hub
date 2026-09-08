@@ -15,11 +15,14 @@ import { formatINR, formatDateDDMMYYYY, waLink } from "@/lib/format";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
 import { generateReceiptPDF } from "@/lib/pdf";
+import { syncClientAndBillPayments, getBillPaidAmount, getBillBalance, isBill } from "@/lib/payments";
 
-/* Recovery is now derived from Bills (quotations where type='Bill' and status != 'Paid') */
+/* Recovery is derived from Bills, Unpaid Quotations, and Client Dues */
 
 interface RecoveryRow {
   id: string;
+  quotationId?: string | null;
+  clientId?: string | null;
   clientName: string;
   invoiceNo: string;
   invoiceDate: string;
@@ -32,6 +35,7 @@ interface RecoveryRow {
   email: string;
   whatsapp: string;
   reminderCount: number;
+  type?: "Bill" | "Quotation" | "Client Dues";
 }
 
 const Recovery = () => {
@@ -54,42 +58,129 @@ const Recovery = () => {
 
   const fetchRecoveries = async () => {
     setLoading(true);
-    // Get all bills
-    const { data: bills } = await supabase
-      .from("quotations")
-      .select("*")
-      .order("created_at", { ascending: false });
+    const [qRes, payRes, cRes] = await Promise.all([
+      supabase.from("quotations").select("*").order("created_at", { ascending: false }),
+      supabase.from("payment_history").select("*"),
+      supabase.from("clients").select("*"),
+    ]);
 
-    const validBills = (bills || []).filter((b: any) =>
-      (b.is_bill || b.type === "Bill" || (b.quotation_number || b.quote_number || "").startsWith("BL-")) &&
-      b.status !== "Cancelled" && b.status !== "Draft"
-    );
+    const quotes = qRes.data || [];
+    const payments = payRes.data || [];
+    const clients = cRes.data || [];
+
+    const clientMap = new Map<string, any>();
+    clients.forEach((c: any) => {
+      if (c.id) clientMap.set(c.id, c);
+    });
 
     const now = Date.now();
-    const rows: RecoveryRow[] = validBills.map(b => {
-      const dueDate = b.due_date ? new Date(b.due_date) : new Date(b.date || b.created_at);
-      const totalAmount = b.grand_total || b.total_amount || 0;
-      const amountPaid = b.status === "Paid" ? totalAmount : (b.amount_paid || 0);
-      const pendingAmount = Math.max(0, totalAmount - amountPaid);
+    const rows: RecoveryRow[] = [];
+    const clientBilledPendingMap = new Map<string, number>();
+
+    // 1. All valid bills
+    const validBills = quotes.filter((b: any) =>
+      isBill(b) && b.status !== "Cancelled" && b.status !== "Draft"
+    );
+
+    validBills.forEach((b: any) => {
+      const dueDate = b.due_date ? new Date(b.due_date) : new Date(b.date || b.created_at || now);
+      const totalAmount = Number(b.grand_total || b.total_amount || 0);
+      const amountPaid = getBillPaidAmount(b, payments);
+      const pendingAmount = getBillBalance(b, payments);
       const isFullyPaid = b.status === "Paid" || pendingAmount <= 0;
       const daysOverdue = isFullyPaid ? 0 : Math.max(0, Math.floor((now - dueDate.getTime()) / 86400000));
+      const clientObj = clientMap.get(b.client_id);
 
-      return {
+      rows.push({
         id: b.id,
-        clientName: b.client_name || "Unknown",
-        invoiceNo: b.quote_number || b.quotation_number || "",
+        quotationId: b.id,
+        clientId: b.client_id || null,
+        clientName: clientObj?.name || clientObj?.organization || b.client_name || "Unknown",
+        invoiceNo: b.quote_number || "Bill",
         invoiceDate: b.date || "",
         dueDate: b.due_date || b.date || "",
         amountDue: totalAmount,
         amountPaid: isFullyPaid ? totalAmount : amountPaid,
         daysOverdue,
         received: isFullyPaid,
-        contact: b.client_phone || "",
-        email: b.client_email || "",
-        whatsapp: b.client_phone || "",
+        contact: b.client_phone || clientObj?.phone || "",
+        email: b.client_email || clientObj?.email || "",
+        whatsapp: b.client_phone || clientObj?.whatsapp || clientObj?.phone || "",
         reminderCount: 0,
-      };
+        type: "Bill",
+      });
+
+      if (b.client_id && !isFullyPaid) {
+        clientBilledPendingMap.set(b.client_id, (clientBilledPendingMap.get(b.client_id) || 0) + pendingAmount);
+      }
     });
+
+    // 2. Unpaid Quotations that are active (Sent, Approved, Pending, Partial, Overdue)
+    quotes.forEach((q: any) => {
+      if (isBill(q) || q.status === "Cancelled" || q.status === "Draft" || q.status === "Paid") return;
+      const totalAmount = Number(q.grand_total || q.total_amount || 0);
+      const amountPaid = Number(q.amount_paid || 0);
+      const pendingAmount = Math.max(0, totalAmount - amountPaid);
+      if (pendingAmount <= 0) return;
+
+      const dueDate = q.valid_until ? new Date(q.valid_until) : new Date(q.date || q.created_at || now);
+      const daysOverdue = Math.max(0, Math.floor((now - dueDate.getTime()) / 86400000));
+      const clientObj = clientMap.get(q.client_id);
+
+      rows.push({
+        id: q.id,
+        quotationId: q.id,
+        clientId: q.client_id || null,
+        clientName: clientObj?.name || clientObj?.organization || q.client_name || "Unknown",
+        invoiceNo: q.quote_number || "Quotation",
+        invoiceDate: q.date || "",
+        dueDate: q.valid_until || q.date || "",
+        amountDue: totalAmount,
+        amountPaid,
+        daysOverdue,
+        received: false,
+        contact: q.client_phone || clientObj?.phone || "",
+        email: q.client_email || clientObj?.email || "",
+        whatsapp: q.client_phone || clientObj?.whatsapp || clientObj?.phone || "",
+        reminderCount: 0,
+        type: "Quotation",
+      });
+
+      if (q.client_id) {
+        clientBilledPendingMap.set(q.client_id, (clientBilledPendingMap.get(q.client_id) || 0) + pendingAmount);
+      }
+    });
+
+    // 3. Client Direct Outstanding Balances (Ledger / Opening balances not covered by bills)
+    clients.forEach((c: any) => {
+      const directOutstanding = Number(c.outstanding || 0);
+      const billedPending = clientBilledPendingMap.get(c.id) || 0;
+      if (directOutstanding > billedPending + 0.01) {
+        const excessDue = directOutstanding - billedPending;
+        const totalBilled = Number(c.total_billed || directOutstanding);
+        const paid = Math.max(0, totalBilled - excessDue);
+
+        rows.push({
+          id: `client-${c.id}`,
+          quotationId: null,
+          clientId: c.id,
+          clientName: c.name || c.organization || "Client",
+          invoiceNo: "Opening Balance / Ledger",
+          invoiceDate: c.created_at || "",
+          dueDate: "",
+          amountDue: totalBilled,
+          amountPaid: paid,
+          daysOverdue: 0,
+          received: false,
+          contact: c.phone || "",
+          email: c.email || "",
+          whatsapp: c.whatsapp || c.phone || "",
+          reminderCount: 0,
+          type: "Client Dues",
+        });
+      }
+    });
+
     setRecoveries(rows);
     setLoading(false);
   };
@@ -119,13 +210,14 @@ const Recovery = () => {
     window.open(waLink(recovery.whatsapp, msg), "_blank");
     toast.success(`${type.charAt(0).toUpperCase() + type.slice(1)} reminder opened`);
 
-    // Log reminder in Supabase
-    supabase.from("recovery_reminders").insert({
-      quotation_id: recovery.id,
-      type: "whatsapp",
-      message: msg,
-      sent_at: new Date().toISOString(),
-    }).then(() => {});
+    if (recovery.quotationId) {
+      supabase.from("recovery_reminders").insert({
+        quotation_id: recovery.quotationId,
+        type: "whatsapp",
+        message: msg,
+        sent_at: new Date().toISOString(),
+      }).then(() => {});
+    }
   };
 
   const markPartialPayment = async (recovery: RecoveryRow, amount: number, payMode = "Cash", chequeNo = "", txnId = "") => {
@@ -134,15 +226,19 @@ const Recovery = () => {
     const fullyPaid = newPaid >= recovery.amountDue;
     const balanceDue = Math.max(0, recovery.amountDue - newPaid);
 
-    const { error } = await supabase.from("quotations").update({
-      amount_paid: newPaid,
-      status: fullyPaid ? "Paid" : "Overdue",
-    }).eq("id", recovery.id);
-    if (error) { toast.error("Failed to record payment: " + error.message); return; }
+    if (recovery.quotationId) {
+      const { error } = await supabase.from("quotations").update({
+        amount_paid: newPaid,
+        status: fullyPaid ? "Paid" : "Overdue",
+      }).eq("id", recovery.quotationId);
+      if (error) { toast.error("Failed to record payment: " + error.message); return; }
+    }
 
-    // Fetch client_id for syncing
-    const { data: qData } = await supabase.from("quotations").select("client_id").eq("id", recovery.id).single();
-    const clientId = qData?.client_id || null;
+    let clientId = recovery.clientId;
+    if (!clientId && recovery.quotationId) {
+      const { data: qData } = await supabase.from("quotations").select("client_id").eq("id", recovery.quotationId).single();
+      clientId = qData?.client_id || null;
+    }
 
     // Record in payment_history with full mode details (prevent duplicate entry)
     if (clientId) {
@@ -170,24 +266,18 @@ const Recovery = () => {
           notes: `${fullyPaid ? "Full" : "Partial"} payment against ${recovery.invoiceNo} via ${payMode}${chequeNo ? ` (Cheque: ${chequeNo})` : ""}${txnId ? ` (Txn: ${txnId})` : ""}`,
         });
       }
+
+      // Synchronize client outstanding balance across all bills & payments
+      await syncClientAndBillPayments(clientId);
     }
 
-    // Sync client outstanding across all bills
-    if (clientId) {
-      const { data: allBills } = await supabase.from("quotations").select("grand_total, total_amount, amount_paid, is_bill, type, quotation_number, quote_number, status").eq("client_id", clientId);
-      if (allBills) {
-        const clientInvoices = allBills.filter((b: any) => (b.is_bill || b.type === "Bill" || (b.quotation_number || b.quote_number || "").startsWith("BL-")) && b.status !== "Cancelled" && b.status !== "Draft");
-        const totalBilled = clientInvoices.reduce((s: number, b: any) => s + (b.grand_total || b.total_amount || 0), 0);
-        const totalPaidAll = clientInvoices.reduce((s: number, b: any) => s + (b.amount_paid || 0), 0);
-        await supabase.from("clients").update({ total_billed: totalBilled, outstanding: Math.max(0, totalBilled - totalPaidAll) }).eq("id", clientId);
-      }
+    if (recovery.quotationId) {
+      await supabase.from("recovery_notes").insert({
+        quotation_id: recovery.quotationId,
+        note: `${fullyPaid ? "Full" : "Partial"} payment of ${formatINR(amount)} received via ${payMode}${chequeNo ? ` (Cheque: ${chequeNo})` : ""}. Balance: ${formatINR(balanceDue)}`,
+        created_at: new Date().toISOString(),
+      });
     }
-
-    await supabase.from("recovery_notes").insert({
-      quotation_id: recovery.id,
-      note: `${fullyPaid ? "Full" : "Partial"} payment of ${formatINR(amount)} received via ${payMode}${chequeNo ? ` (Cheque: ${chequeNo})` : ""}. Balance: ${formatINR(balanceDue)}`,
-      created_at: new Date().toISOString(),
-    });
 
     // Reset all payment form state
     setPartialAmount(0);
@@ -236,16 +326,20 @@ const Recovery = () => {
 
   const openDetail = async (r: RecoveryRow) => {
     setSelected(r);
+    if (!r.quotationId) {
+      setReminderHistory([]);
+      return;
+    }
     // Fetch reminder history for this bill
     const { data: reminders } = await supabase
       .from("recovery_reminders")
       .select("*")
-      .eq("quotation_id", r.id)
+      .eq("quotation_id", r.quotationId)
       .order("sent_at", { ascending: false });
     const { data: notes } = await supabase
       .from("recovery_notes")
       .select("*")
-      .eq("quotation_id", r.id)
+      .eq("quotation_id", r.quotationId)
       .order("created_at", { ascending: false });
 
     const combined = [
@@ -333,7 +427,14 @@ const Recovery = () => {
               <>
               <TableRow key={r.id} className={r.received ? "opacity-50" : ""}>
                 <TableCell className="font-semibold"><Masked>{r.clientName}</Masked></TableCell>
-                <TableCell className="font-mono text-sm">{r.invoiceNo}</TableCell>
+                <TableCell>
+                  <div className="font-mono text-sm font-medium">{r.invoiceNo}</div>
+                  {r.type && (
+                    <Badge variant="outline" className={`text-[10px] px-1.5 py-0 mt-0.5 font-normal ${r.type === 'Bill' ? 'bg-blue-50 text-blue-700 border-blue-200' : r.type === 'Quotation' ? 'bg-purple-50 text-purple-700 border-purple-200' : 'bg-amber-50 text-amber-700 border-amber-200'}`}>
+                      {r.type}
+                    </Badge>
+                  )}
+                </TableCell>
                 <TableCell className="text-sm text-muted-foreground font-mono">{r.invoiceDate ? formatDateDDMMYYYY(new Date(r.invoiceDate)) : ""}</TableCell>
                 <TableCell className="text-right"><Masked placeholder="₹•••••">{formatINR(r.amountDue)}</Masked></TableCell>
                 <TableCell className="text-right text-green-600 font-semibold"><Masked placeholder="₹•••••">{formatINR(r.amountPaid)}</Masked></TableCell>

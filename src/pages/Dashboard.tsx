@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from "react";
 import { Card } from "@/components/ui/card";
-import { Users, Target, Wallet, UserCog, Handshake, TrendingUp, Calendar, AlertTriangle, Clock, ArrowUpRight, MessageSquare, Zap, Bell, PiggyBank, Package, ShoppingCart, Search, CheckCircle2, Trash2, Receipt, Plus } from "lucide-react";
+import { Users, Target, Wallet, UserCog, Handshake, TrendingUp, Calendar, AlertTriangle, Clock, ArrowUpRight, MessageSquare, Zap, Bell, PiggyBank, Package, ShoppingCart, Search, CheckCircle2, Trash2, Receipt, Plus, Send } from "lucide-react";
 import { BarChart, Bar, XAxis, YAxis, ResponsiveContainer, Tooltip, PieChart, Pie, Cell, CartesianGrid, AreaChart, Area } from "recharts";
 import { WA_TEMPLATES } from "@/data/recoveries";
 import { formatINR, formatINRCompact, formatDateDDMMYYYY, waLink } from "@/lib/format";
@@ -64,6 +64,11 @@ const Dashboard = () => {
   // Breakdown modal for Amount Received
   const [receivedModalOpen, setReceivedModalOpen] = useState(false);
 
+  // Breakdown modal for Amount Pending
+  const [pendingModalOpen, setPendingModalOpen] = useState(false);
+  const [pendingSearch, setPendingSearch] = useState("");
+  const [pendingFilter, setPendingFilter] = useState("all");
+
   // Distributed (salary) modal
   const [distributedModalOpen, setDistributedModalOpen] = useState(false);
   const [distTab, setDistTab] = useState<"earnings" | "disbursements">("earnings");
@@ -126,6 +131,7 @@ const Dashboard = () => {
     totalReceived,
     totalOutstanding,
     paymentTransactions,
+    pendingItems,
   } = useMemo(() => 
     calculateUnifiedRevenue(quotations, payments, clients),
   [quotations, payments, clients]);
@@ -238,9 +244,35 @@ const Dashboard = () => {
   const activeClients = useMemo(() => clients.filter(c => c.status === "Active").length, [clients]);
   const activeLeads = useMemo(() => leads.filter(l => l.stage !== "Converted" && l.stage !== "Lost").length, [leads]);
   const overdueQuotations = useMemo(() =>
-    allBills.filter(q => q.status === "Overdue" || (q.due_date && new Date(q.due_date) < new Date() && q.status !== "Paid")).length, [allBills]);
+    (pendingItems || []).filter(item => item.daysOverdue > 0).length,
+  [pendingItems]);
   const partnerLeads = useMemo(() =>
     partners.reduce((s, p) => s + (p.partner_leads?.length || 0), 0), [partners]);
+
+  // Filtered pending items for Amount Pending breakdown modal
+  const filteredPendingItems = useMemo(() => {
+    return (pendingItems || []).filter((item) => {
+      const q = pendingSearch.toLowerCase().trim();
+      const matchSearch =
+        !q ||
+        item.clientName.toLowerCase().includes(q) ||
+        item.invoiceNo.toLowerCase().includes(q);
+
+      const matchFilter =
+        pendingFilter === "all" ||
+        (pendingFilter === "overdue" && item.daysOverdue > 0) ||
+        (pendingFilter === "partial" && item.amountPaid > 0) ||
+        (pendingFilter === "bill" && item.type === "Bill") ||
+        (pendingFilter === "quotation" && item.type === "Quotation") ||
+        (pendingFilter === "dues" && item.type === "Client Dues");
+
+      return matchSearch && matchFilter;
+    });
+  }, [pendingItems, pendingSearch, pendingFilter]);
+
+  const totalPendingFiltered = useMemo(() =>
+    filteredPendingItems.reduce((s, it) => s + it.pendingAmount, 0),
+  [filteredPendingItems]);
 
   // ── Revenue chart (monthly from unified bills & payment transactions) ──
   const revenueData = useMemo(() => {
@@ -373,24 +405,20 @@ const Dashboard = () => {
       }));
   }, [events]);
 
-  // ── Overdue bills ──
+  // ── Overdue bills / pending payments ──
   const overduePayments = useMemo(() => {
-    return quotations
-      .filter(q => q.type === "Bill" && (q.status === "Overdue" || (q.status === "Sent" && q.due_date && new Date(q.due_date) < new Date())))
-      .map(q => {
-        const daysOverdue = q.due_date ? Math.max(0, Math.floor((Date.now() - new Date(q.due_date).getTime()) / 86400000)) : 0;
-        return {
-          id: q.id,
-          client: q.client_name || "Unknown",
-          invoiceNo: q.quote_number,
-          amount: q.grand_total || 0,
-          daysOverdue,
-          whatsapp: q.client_phone || "",
-        };
-      })
-      .sort((a, b) => b.daysOverdue - a.daysOverdue)
+    return (pendingItems || [])
+      .filter(item => item.daysOverdue > 0)
+      .map(item => ({
+        id: item.id,
+        client: item.clientName,
+        invoiceNo: item.invoiceNo,
+        amount: item.pendingAmount,
+        daysOverdue: item.daysOverdue,
+        whatsapp: item.clientPhone || "",
+      }))
       .slice(0, 5);
-  }, [quotations]);
+  }, [pendingItems]);
 
   // ── Follow-ups due today ──
   const followUpsDue = useMemo(() => {
@@ -621,7 +649,7 @@ const Dashboard = () => {
 
   const kpiData = [
     { title: "Amount Received", value: maskAmount(formatINRCompact(totalReceived)), hint: "Click for breakdown →", accent: false, onClick: () => setReceivedModalOpen(true) },
-    { title: "Amount Pending", value: maskAmount(formatINRCompact(totalOutstanding)), accent: totalOutstanding > 0, onClick: () => navigate("/recovery") },
+    { title: "Amount Pending", value: maskAmount(formatINRCompact(totalOutstanding)), hint: "Click for breakdown →", accent: totalOutstanding > 0, onClick: () => setPendingModalOpen(true) },
     { title: "Total Expenses", value: maskAmount(formatINRCompact(totalExpenses)), hint: "Click to log / view →", accent: false, onClick: () => setExpenseModalOpen(true) },
     { 
       title: "Distributed", 
@@ -1201,6 +1229,230 @@ const Dashboard = () => {
               <div className="font-black text-base text-green-700">
                 <Masked placeholder="₹•••••">{formatINR(filteredTotal)}</Masked>
               </div>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* ── Amount Pending Breakdown Modal ── */}
+      <Dialog open={pendingModalOpen} onOpenChange={setPendingModalOpen}>
+        <DialogContent className="max-w-4xl max-h-[85vh] overflow-hidden flex flex-col p-0 border border-border shadow-xl">
+          <DialogHeader className="p-6 pb-4 border-b border-border bg-muted/20">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <DialogTitle className="text-xl font-bold flex items-center gap-2 text-foreground">
+                  <Clock className="h-5 w-5 text-amber-600" />
+                  Amount Pending Breakdown
+                </DialogTitle>
+                <DialogDescription className="text-xs text-muted-foreground mt-1">
+                  Complete breakdown of all outstanding invoices, unpaid quotations, and client dues.
+                </DialogDescription>
+              </div>
+              <div className="flex items-center gap-3">
+                <div className="bg-background p-3 rounded-lg border border-border shadow-sm text-right">
+                  <div className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider">Total Pending</div>
+                  <div className="text-2xl font-black text-amber-600">
+                    <Masked placeholder="₹•••••">{formatINR(totalOutstanding)}</Masked>
+                  </div>
+                </div>
+                <Button 
+                  size="sm" 
+                  variant="outline" 
+                  className="hidden sm:flex items-center gap-1.5 text-xs font-semibold"
+                  onClick={() => {
+                    setPendingModalOpen(false);
+                    navigate("/recovery");
+                  }}
+                >
+                  Recovery Hub <ArrowUpRight className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            </div>
+          </DialogHeader>
+
+          <div className="p-4 sm:p-6 space-y-4 flex-1 overflow-y-auto">
+            {/* Quick Metrics */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="bg-muted/40 p-2.5 rounded-lg border border-border">
+                <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold">Total Items</div>
+                <div className="text-lg font-bold mt-0.5">{pendingItems?.length || 0}</div>
+              </div>
+              <div className="bg-muted/40 p-2.5 rounded-lg border border-border">
+                <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold">Overdue Items</div>
+                <div className="text-lg font-bold text-red-600 mt-0.5">
+                  {(pendingItems || []).filter(i => i.daysOverdue > 0).length}
+                </div>
+              </div>
+              <div className="bg-muted/40 p-2.5 rounded-lg border border-border">
+                <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold">Partial Payments</div>
+                <div className="text-lg font-bold text-amber-600 mt-0.5">
+                  {(pendingItems || []).filter(i => i.amountPaid > 0).length}
+                </div>
+              </div>
+              <div className="bg-muted/40 p-2.5 rounded-lg border border-border">
+                <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold">Critical (30+ days)</div>
+                <div className="text-lg font-bold text-primary mt-0.5">
+                  {(pendingItems || []).filter(i => i.daysOverdue > 30).length}
+                </div>
+              </div>
+            </div>
+
+            {/* Search & Type Filter */}
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-muted/40 p-3 rounded-lg border border-border">
+              <div className="relative w-full sm:w-80">
+                <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                <Input
+                  placeholder="Search client, invoice, ref..."
+                  className="pl-9 h-9 text-xs bg-background"
+                  value={pendingSearch}
+                  onChange={(e) => setPendingSearch(e.target.value)}
+                />
+              </div>
+
+              <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+                <span className="text-xs text-muted-foreground font-medium whitespace-nowrap">Filter:</span>
+                <select
+                  className="h-9 px-3 text-xs rounded-md border border-input bg-background font-medium focus:outline-none focus:ring-1 focus:ring-primary"
+                  value={pendingFilter}
+                  onChange={(e) => setPendingFilter(e.target.value)}
+                >
+                  <option value="all">All Pending ({pendingItems?.length || 0})</option>
+                  <option value="overdue">Overdue Only</option>
+                  <option value="partial">Partial Paid</option>
+                  <option value="bill">Bills Only</option>
+                  <option value="quotation">Quotations Only</option>
+                  <option value="dues">Direct Client Dues</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Pending Table */}
+            <div className="rounded-lg border border-border overflow-hidden shadow-sm">
+              <Table>
+                <TableHeader className="bg-muted/60">
+                  <TableRow>
+                    <TableHead className="text-xs font-bold text-foreground">Date</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground">Client Name</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground">Invoice / Ref #</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground">Due Date</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground text-right">Total</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground text-right">Paid</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground text-right text-amber-600">Pending</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground text-center">Status</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground text-center w-20">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filteredPendingItems.length > 0 ? (
+                    filteredPendingItems.map((item) => (
+                      <TableRow key={item.id} className="hover:bg-muted/30 text-xs">
+                        <TableCell className="font-mono text-muted-foreground whitespace-nowrap font-medium">
+                          {item.date ? formatDateDDMMYYYY(new Date(item.date)) : "—"}
+                        </TableCell>
+                        <TableCell className="font-semibold text-foreground max-w-[140px] truncate">
+                          <Masked>{item.clientName}</Masked>
+                        </TableCell>
+                        <TableCell className="font-mono">
+                          <div className="font-medium text-foreground">{item.invoiceNo}</div>
+                          <Badge variant="outline" className={`text-[9px] px-1 py-0 mt-0.5 ${item.type === 'Bill' ? 'bg-blue-50 text-blue-700 border-blue-200' : item.type === 'Quotation' ? 'bg-purple-50 text-purple-700 border-purple-200' : 'bg-amber-50 text-amber-700 border-amber-200'}`}>
+                            {item.type}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="font-mono text-xs whitespace-nowrap">
+                          {item.dueDate ? formatDateDDMMYYYY(new Date(item.dueDate)) : "—"}
+                        </TableCell>
+                        <TableCell className="font-bold text-right font-mono">
+                          <Masked placeholder="₹•••••">{formatINR(item.totalAmount)}</Masked>
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-green-600 font-semibold">
+                          <Masked placeholder="₹•••••">{formatINR(item.amountPaid)}</Masked>
+                        </TableCell>
+                        <TableCell className="font-black text-right font-mono text-amber-600">
+                          <Masked placeholder="₹•••••">{formatINR(item.pendingAmount)}</Masked>
+                        </TableCell>
+                        <TableCell className="text-center whitespace-nowrap">
+                          {item.daysOverdue > 0 ? (
+                            <Badge variant="outline" className="bg-red-50 text-red-700 border-red-200 text-[10px] font-bold">
+                              {item.daysOverdue}d overdue
+                            </Badge>
+                          ) : item.amountPaid > 0 ? (
+                            <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200 text-[10px]">
+                              Partial
+                            </Badge>
+                          ) : (
+                            <Badge variant="outline" className="bg-slate-50 text-slate-700 border-slate-200 text-[10px]">
+                              {item.status}
+                            </Badge>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-center">
+                          <div className="flex items-center justify-center gap-1">
+                            {item.clientPhone && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 w-7 p-0 text-green-600 hover:bg-green-50"
+                                title="Send WhatsApp Reminder"
+                                onClick={() => {
+                                  const msg = `Hi ${item.clientName}, gentle reminder regarding pending balance of ${formatINR(item.pendingAmount)} for ${item.invoiceNo}. Please clear the due payment at your earliest convenience. Thank you!`;
+                                  window.open(waLink(item.clientPhone || "", msg), "_blank");
+                                }}
+                              >
+                                <Send className="h-3.5 w-3.5" />
+                              </Button>
+                            )}
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 w-7 p-0 text-primary hover:bg-primary/10"
+                              title="Go to Recovery Hub"
+                              onClick={() => {
+                                setPendingModalOpen(false);
+                                navigate("/recovery");
+                              }}
+                            >
+                              <ArrowUpRight className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  ) : (
+                    <TableRow>
+                      <TableCell colSpan={9} className="text-center py-8 text-muted-foreground text-xs">
+                        {pendingSearch || pendingFilter !== "all" 
+                          ? "No matching pending records found." 
+                          : "No pending amounts — all clear! 🎉"}
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+          </div>
+
+          {/* Modal Footer */}
+          <div className="p-4 border-t border-border bg-muted/20 flex flex-col sm:flex-row items-center justify-between gap-3">
+            <div className="text-xs text-muted-foreground">
+              Showing <strong>{filteredPendingItems.length}</strong> of {pendingItems?.length || 0} pending item(s)
+            </div>
+            <div className="flex items-center gap-3">
+              <div className="text-right">
+                <span className="text-xs text-muted-foreground mr-2 font-medium">Filtered Pending:</span>
+                <span className="font-black text-base text-amber-600">
+                  <Masked placeholder="₹•••••">{formatINR(totalPendingFiltered)}</Masked>
+                </span>
+              </div>
+              <Button
+                size="sm"
+                className="text-xs font-semibold gap-1.5"
+                onClick={() => {
+                  setPendingModalOpen(false);
+                  navigate("/recovery");
+                }}
+              >
+                Go to Recovery Hub <ArrowUpRight className="h-3.5 w-3.5" />
+              </Button>
             </div>
           </div>
         </DialogContent>
