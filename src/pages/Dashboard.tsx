@@ -58,10 +58,16 @@ const Dashboard = () => {
   const [expenses, setExpenses] = useState<any[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
   const [productSales, setProductSales] = useState<any[]>([]);
+  const [salaryPayments, setSalaryPayments] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Breakdown modal for Amount Received
   const [receivedModalOpen, setReceivedModalOpen] = useState(false);
+
+  // Distributed (salary) modal
+  const [distributedModalOpen, setDistributedModalOpen] = useState(false);
+  const [distSearch, setDistSearch] = useState("");
+  const [distEmpFilter, setDistEmpFilter] = useState("all");
   const [receivedSearch, setReceivedSearch] = useState("");
   const [receivedModeFilter, setReceivedModeFilter] = useState("all");
 
@@ -81,7 +87,7 @@ const Dashboard = () => {
   useEffect(() => {
     const fetchAll = async () => {
       setLoading(true);
-      const [cRes, lRes, eRes, qRes, pRes, evRes, tRes, payRes, expRes, projRes, salesRes] = await Promise.all([
+      const [cRes, lRes, eRes, qRes, pRes, evRes, tRes, payRes, expRes, projRes, salesRes, salRes] = await Promise.all([
         supabase.from("clients").select("*"),
         supabase.from("leads").select("*, employees!leads_assigned_to_fkey(name)"),
         supabase.from("employees").select("*"),
@@ -93,6 +99,7 @@ const Dashboard = () => {
         supabase.from("expenses").select("*"),
         supabase.from("projects").select("id, title, project_type, status").then(r => r, () => ({ data: [] as any[], error: null as any })),
         supabase.from("project_sales").select("project_id, amount, extra_charges, sale_expenses, commission_amount, sale_date").then(r => r, () => ({ data: [] as any[], error: null as any })),
+        supabase.from("salary_payments").select("*, employees(name, role)").then(r => r, () => ({ data: [] as any[], error: null as any })),
       ]);
       setClients(cRes.data || []);
       setLeads(lRes.data || []);
@@ -105,6 +112,7 @@ const Dashboard = () => {
       setExpenses(expRes.data || []);
       setProjects(projRes.data || []);
       setProductSales(salesRes.data || []);
+      setSalaryPayments(salRes.data || []);
       setLoading(false);
     };
     fetchAll();
@@ -125,9 +133,41 @@ const Dashboard = () => {
     expenses.reduce((s, e) => s + (Number(e.amount) || 0), 0), 
   [expenses]);
 
-  const totalDistributed = useMemo(() => 
-    expenses.filter(e => e.category === 'Salary').reduce((s, e) => s + (Number(e.amount) || 0), 0), 
-  [expenses]);
+  const totalDistributed = useMemo(() =>
+    salaryPayments.reduce((s, p) => s + (Number(p.amount_paid) || 0), 0),
+  [salaryPayments]);
+
+  // Per-employee disbursement breakdown for modal
+  const distByEmployee = useMemo(() => {
+    const map: Record<string, { id: string; name: string; role: string; total: number; payments: any[] }> = {};
+    salaryPayments.forEach((p: any) => {
+      const empId = p.employee_id || "unknown";
+      const empName = p.employees?.name || "Unknown";
+      const empRole = p.employees?.role || "";
+      if (!map[empId]) map[empId] = { id: empId, name: empName, role: empRole, total: 0, payments: [] };
+      map[empId].total += Number(p.amount_paid) || 0;
+      map[empId].payments.push(p);
+    });
+    return Object.values(map).sort((a, b) => b.total - a.total);
+  }, [salaryPayments]);
+
+  const filteredDistPayments = useMemo(() => {
+    const q = distSearch.toLowerCase().trim();
+    return salaryPayments
+      .filter((p: any) => {
+        const name = (p.employees?.name || "").toLowerCase();
+        const label = (p.month_label || "").toLowerCase();
+        const ref = (p.reference || "").toLowerCase();
+        const matchesSearch = !q || name.includes(q) || label.includes(q) || ref.includes(q);
+        const matchesEmp = distEmpFilter === "all" || (p.employee_id === distEmpFilter);
+        return matchesSearch && matchesEmp;
+      })
+      .sort((a: any, b: any) => new Date(b.payment_date || b.created_at || 0).getTime() - new Date(a.payment_date || a.created_at || 0).getTime());
+  }, [salaryPayments, distSearch, distEmpFilter]);
+
+  const filteredDistTotal = useMemo(() =>
+    filteredDistPayments.reduce((s: number, p: any) => s + (Number(p.amount_paid) || 0), 0),
+  [filteredDistPayments]);
 
   const activeClients = useMemo(() => clients.filter(c => c.status === "Active").length, [clients]);
   const activeLeads = useMemo(() => leads.filter(l => l.stage !== "Converted" && l.stage !== "Lost").length, [leads]);
@@ -517,7 +557,7 @@ const Dashboard = () => {
     { title: "Amount Received", value: maskAmount(formatINRCompact(totalReceived)), hint: "Click for breakdown →", accent: false, onClick: () => setReceivedModalOpen(true) },
     { title: "Amount Pending", value: maskAmount(formatINRCompact(totalOutstanding)), accent: totalOutstanding > 0, onClick: () => navigate("/recovery") },
     { title: "Total Expenses", value: maskAmount(formatINRCompact(totalExpenses)), hint: "Click to log / view →", accent: false, onClick: () => setExpenseModalOpen(true) },
-    { title: "Distributed", value: maskAmount(formatINRCompact(totalDistributed)), accent: false, onClick: () => navigate("/financials") },
+    { title: "Distributed", value: maskAmount(formatINRCompact(totalDistributed)), accent: false, onClick: () => setDistributedModalOpen(true) },
     { title: "Active Leads", value: String(activeLeads), accent: false, onClick: () => navigate("/leads") },
     { title: "Overdue Bills", value: String(overdueQuotations), accent: overdueQuotations > 0, onClick: () => navigate("/quotations") },
     { title: "Active Clients", value: String(activeClients), accent: false, onClick: () => navigate("/clients") },
@@ -1304,6 +1344,160 @@ const Dashboard = () => {
               </div>
               <div className="font-black text-base text-red-700">
                 <Masked placeholder="₹•••••">{formatINR(filteredExpensesTotal)}</Masked>
+              </div>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* ── Distributed (Salary) Breakdown Modal ── */}
+      <Dialog open={distributedModalOpen} onOpenChange={setDistributedModalOpen}>
+        <DialogContent className="max-w-4xl max-h-[85vh] overflow-hidden flex flex-col p-0 border border-border shadow-xl">
+          <DialogHeader className="p-6 pb-4 border-b border-border bg-muted/20">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <DialogTitle className="text-xl font-bold flex items-center gap-2 text-foreground">
+                  <Users className="h-5 w-5 text-orange-500" />
+                  Distributed — Employee Disbursements
+                </DialogTitle>
+                <DialogDescription className="text-xs text-muted-foreground mt-1">
+                  All salary and payment disbursements made to employees, searchable and filterable.
+                </DialogDescription>
+              </div>
+              <div className="sm:text-right bg-background p-3 rounded-lg border border-border shadow-sm">
+                <div className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider">Total Distributed</div>
+                <div className="text-2xl font-black text-orange-600">
+                  <Masked placeholder="₹•••••">{formatINR(totalDistributed)}</Masked>
+                </div>
+              </div>
+            </div>
+          </DialogHeader>
+
+          <div className="p-4 sm:p-6 space-y-4 flex-1 overflow-y-auto">
+            {/* Employee summary pills */}
+            {distByEmployee.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {distByEmployee.slice(0, 8).map(emp => (
+                  <button
+                    key={emp.id}
+                    onClick={() => setDistEmpFilter(distEmpFilter === emp.id ? "all" : emp.id)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-semibold border transition-all ${
+                      distEmpFilter === emp.id
+                        ? "bg-orange-500 text-white border-orange-500"
+                        : "bg-background border-border hover:border-orange-400 hover:bg-orange-50"
+                    }`}
+                  >
+                    <span className="h-4 w-4 rounded-full bg-orange-100 text-orange-600 flex items-center justify-center text-[9px] font-bold">
+                      {emp.name.charAt(0)}
+                    </span>
+                    {emp.name.split(" ")[0]}
+                    <span className="opacity-70">·</span>
+                    <Masked placeholder="₹•••">{formatINRCompact(emp.total)}</Masked>
+                  </button>
+                ))}
+                {distEmpFilter !== "all" && (
+                  <button
+                    onClick={() => setDistEmpFilter("all")}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[11px] font-semibold border border-dashed border-orange-400 text-orange-600 hover:bg-orange-50"
+                  >
+                    Clear filter ×
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Search */}
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-muted/40 p-3 rounded-lg border border-border">
+              <div className="relative w-full sm:w-80">
+                <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                <Input
+                  placeholder="Search employee, month, reference..."
+                  className="pl-9 h-9 text-xs bg-background"
+                  value={distSearch}
+                  onChange={(e) => setDistSearch(e.target.value)}
+                />
+              </div>
+              <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+                <span className="text-xs text-muted-foreground font-medium whitespace-nowrap">Employee:</span>
+                <select
+                  className="h-9 px-3 text-xs rounded-md border border-input bg-background font-medium focus:outline-none focus:ring-1 focus:ring-orange-500"
+                  value={distEmpFilter}
+                  onChange={(e) => setDistEmpFilter(e.target.value)}
+                >
+                  <option value="all">All Employees</option>
+                  {distByEmployee.map(emp => (
+                    <option key={emp.id} value={emp.id}>{emp.name}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Payments Table */}
+            <div className="rounded-lg border border-border overflow-hidden shadow-sm">
+              <Table>
+                <TableHeader className="bg-muted/60">
+                  <TableRow>
+                    <TableHead className="text-xs font-bold text-foreground">Payment Date</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground">Employee</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground">Role</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground">Month / Period</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground">Method</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground">Reference</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground text-right">Amount Paid</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filteredDistPayments.length > 0 ? (
+                    filteredDistPayments.map((p: any) => (
+                      <TableRow key={p.id} className="hover:bg-muted/30 text-xs">
+                        <TableCell className="font-mono text-muted-foreground whitespace-nowrap font-medium">
+                          {p.payment_date ? formatDateDDMMYYYY(new Date(p.payment_date)) : "—"}
+                        </TableCell>
+                        <TableCell className="font-bold text-foreground">
+                          <Masked>{p.employees?.name || "Unknown"}</Masked>
+                        </TableCell>
+                        <TableCell className="text-muted-foreground text-[11px]">
+                          {p.employees?.role || "—"}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="outline" className="text-[10px] font-semibold bg-background">
+                            {p.month_label || `Month ${p.month || "—"}`}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="outline" className="text-[10px] font-semibold uppercase tracking-wider bg-background">
+                            {p.payment_method || "Cash"}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-muted-foreground max-w-[160px] truncate font-mono text-[11px]" title={p.reference || ""}>
+                          {p.reference || "—"}
+                        </TableCell>
+                        <TableCell className="text-right font-extrabold text-orange-600 text-sm">
+                          <Masked placeholder="₹•••••">-{formatINR(Number(p.amount_paid || 0))}</Masked>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  ) : (
+                    <TableRow>
+                      <TableCell colSpan={7} className="text-center py-12 text-muted-foreground text-xs">
+                        {salaryPayments.length === 0
+                          ? "No salary disbursements recorded yet. Pay employees from the Employees page."
+                          : "No records match your search or filter."}
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+
+            {/* Footer */}
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-2 p-3.5 bg-orange-50 text-orange-950 rounded-lg border border-orange-200 text-xs shadow-xs">
+              <div className="flex items-center gap-2 font-medium">
+                <CheckCircle2 className="h-4.5 w-4.5 text-orange-600 shrink-0" />
+                <span>Showing <strong>{filteredDistPayments.length}</strong> disbursement(s) summing up to:</span>
+              </div>
+              <div className="font-black text-base text-orange-700">
+                <Masked placeholder="₹•••••">{formatINR(filteredDistTotal)}</Masked>
               </div>
             </div>
           </div>
