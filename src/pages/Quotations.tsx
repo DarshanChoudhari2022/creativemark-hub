@@ -23,7 +23,7 @@ import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
 import { Masked } from "@/components/Masked";
 import { usePrivacyShield } from "@/contexts/PrivacyShieldContext";
-import { saveBillPayment, getBillPaidAmount, getBillBalance, isBill } from "@/lib/payments";
+import { saveBillPayment, getBillPaidAmount, getBillBalance, getBillStatus, syncClientAndBillPayments, isBill } from "@/lib/payments";
 import type { QuotationBillStatus, LineItem } from "@/types";
 
 const STATUS_COLORS: Record<string, string> = {
@@ -33,6 +33,7 @@ const STATUS_COLORS: Record<string, string> = {
   Rejected: "bg-red-100 text-red-700 border-red-200",
   "Converted to Bill": "bg-emerald-100 text-emerald-700 border-emerald-200",
   Paid: "bg-emerald-100 text-emerald-700 border-emerald-200",
+  Partial: "bg-amber-100 text-amber-700 border-amber-200",
   Overdue: "bg-red-100 text-red-700 border-red-200",
 };
 
@@ -47,6 +48,7 @@ const Quotations = () => {
   const [allLeads, setAllLeads] = useState<any[]>([]);
   const [allProjects, setAllProjects] = useState<any[]>([]);
   const [allEmployees, setAllEmployees] = useState<any[]>([]);
+  const [allPayments, setAllPayments] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
@@ -104,21 +106,49 @@ const Quotations = () => {
   useEffect(() => {
     const fetchData = async () => {
       setLoading(true);
-      const [qRes, cRes, lRes, pRes, eRes] = await Promise.all([
+      const [qRes, cRes, lRes, pRes, eRes, payRes] = await Promise.all([
         supabase.from("quotations").select("*, quotation_items(*)").order("created_at", { ascending: false }),
         supabase.from("clients").select("id, name, phone, whatsapp, email"),
         supabase.from("leads").select("id, name, organization, phone, whatsapp, email"),
         supabase.from("projects").select("id, title, status, client_id").order("created_at", { ascending: false }),
         supabase.from("employees").select("id, name").order("name"),
+        supabase.from("payment_history").select("id, client_id, invoice_no, amount, date, status, payment_mode, notes"),
       ]);
-      setQuotations(qRes.data || []);
+      const fetchedQuotes = qRes.data || [];
+      const fetchedPayments = payRes.data || [];
+      setQuotations(fetchedQuotes);
       setAllClients(cRes.data || []);
       setAllLeads(lRes.data || []);
       setAllProjects(pRes.data || []);
       setAllEmployees(eRes.data || []);
+      setAllPayments(fetchedPayments);
       if (pRes.error) console.warn("[Quotations] projects fetch error:", pRes.error.message);
       if (eRes.error) console.warn("[Quotations] employees fetch error:", eRes.error.message);
       setLoading(false);
+
+      // Auto-heal / sync any client where a bill status is out of sync with actual payments
+      const outOfSyncClients = new Set<string>();
+      fetchedQuotes.forEach((q: any) => {
+        if (isBill(q) && q.client_id) {
+          const total = Number(q.grand_total || q.total_amount || 0);
+          const paid = getBillPaidAmount(q, fetchedPayments);
+          if (q.status === "Paid" && paid < total - 0.01) {
+            outOfSyncClients.add(q.client_id);
+          }
+        }
+      });
+      if (outOfSyncClients.size > 0) {
+        Promise.all([...outOfSyncClients].map(cid => syncClientAndBillPayments(cid))).then(() => {
+          // Refresh quotes and payments in background
+          Promise.all([
+            supabase.from("quotations").select("*, quotation_items(*)").order("created_at", { ascending: false }),
+            supabase.from("payment_history").select("id, client_id, invoice_no, amount, date, status, payment_mode, notes"),
+          ]).then(([qUpdate, pUpdate]) => {
+            if (qUpdate.data) setQuotations(qUpdate.data);
+            if (pUpdate.data) setAllPayments(pUpdate.data);
+          });
+        });
+      }
     };
     fetchData();
   }, []);
@@ -524,7 +554,7 @@ const Quotations = () => {
   // ── Record payment against a bill ──
   const openPayBill = (q: any) => {
     setPayBillTarget(q);
-    const existingPaid = getBillPaidAmount(q);
+    const existingPaid = getBillPaidAmount(q, allPayments);
     setBillPayForm({
       amount: existingPaid,
       date: q.received_at ? q.received_at.slice(0, 10) : new Date().toISOString().slice(0, 10),
@@ -1002,9 +1032,10 @@ const Quotations = () => {
           </TableHeader>
           <TableBody>
             {filtered.map((q) => {
-              const totalAmt = q.grand_total || q.total_amount || 0;
-              const paidAmt = isBill(q) ? getBillPaidAmount(q) : (q.status === "Paid" ? totalAmt : (q.amount_paid || 0));
-              const balanceAmt = isBill(q) ? getBillBalance(q) : (q.status === "Paid" ? 0 : Math.max(0, totalAmt - paidAmt));
+              const totalAmt = Number(q.grand_total || q.total_amount || 0);
+              const paidAmt = isBill(q) ? getBillPaidAmount(q, allPayments) : Number(q.amount_paid || 0);
+              const balanceAmt = isBill(q) ? getBillBalance(q, allPayments) : Math.max(0, totalAmt - paidAmt);
+              const billStatus = isBill(q) ? getBillStatus(q, allPayments) : q.status;
               return (
                 <TableRow key={q.id}>
                   <TableCell><Badge variant="outline" className="text-[10px]">{q.type}</Badge></TableCell>
@@ -1046,12 +1077,12 @@ const Quotations = () => {
                   )}
                 </TableCell>
                 <TableCell>
-                  <Select value={q.status} onValueChange={(v) => updateStatus(q, v)}>
+                  <Select value={billStatus} onValueChange={(v) => updateStatus(q, v)}>
                     <SelectTrigger className="h-7 w-auto border-0 p-0">
-                      <Badge variant="outline" className={`text-[11px] cursor-pointer ${STATUS_COLORS[q.status] || ""}`}>{q.status}</Badge>
+                      <Badge variant="outline" className={`text-[11px] cursor-pointer ${STATUS_COLORS[billStatus] || ""}`}>{billStatus}</Badge>
                     </SelectTrigger>
                     <SelectContent>
-                      {(["Draft", "Sent", "Approved", "Rejected", "Converted to Bill", "Paid", "Overdue"] as string[]).map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+                      {(["Draft", "Sent", "Approved", "Rejected", "Converted to Bill", "Paid", "Partial", "Overdue"] as string[]).map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}
                     </SelectContent>
                   </Select>
                 </TableCell>
@@ -1189,7 +1220,7 @@ const Quotations = () => {
       <Dialog open={payBillOpen} onOpenChange={(open) => { if (!open) { setPayBillOpen(false); setPayBillTarget(null); } }}>
         {payBillTarget && (() => {
           const totalAmt = payBillTarget.grand_total || payBillTarget.total_amount || 0;
-          const currentPaid = getBillPaidAmount(payBillTarget);
+          const currentPaid = getBillPaidAmount(payBillTarget, allPayments);
           const enteredAmt = Number(billPayForm.amount) || 0;
           const newBalance = Math.max(0, totalAmt - enteredAmt);
           return (

@@ -21,27 +21,57 @@ export function isBill(q: any): boolean {
 
 /**
  * Returns the effective amount paid for a bill.
- * If status is "Paid", the paid amount is at least the bill's grand total.
+ * If paymentHistory is provided, checks matching transactions from payment history.
  */
-export function getBillPaidAmount(q: any): number {
+export function getBillPaidAmount(q: any, paymentHistory?: any[]): number {
   if (!q) return 0;
+  const directPaid = Number(q.amount_paid || 0);
   const total = Number(q.grand_total || q.total_amount || 0);
-  const paid = Number(q.amount_paid || 0);
-  if (q.status === "Paid") {
-    return paid > 0 ? paid : total;
+
+  if (paymentHistory && paymentHistory.length > 0) {
+    const qInv = normKey(q.quote_number || q.quotation_number);
+    const matching = paymentHistory.filter((p: any) => {
+      const pInv = normKey(p.invoice_no);
+      if (pInv && qInv && pInv === qInv) return true;
+      return false;
+    });
+    const historySum = matching.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    if (historySum > 0) {
+      return Math.max(directPaid, historySum);
+    }
   }
-  return paid;
+
+  if (q.status === "Paid" && directPaid <= 0) {
+    return total;
+  }
+  return directPaid;
 }
 
 /**
  * Returns the remaining balance for a bill.
+ * Balance is always Math.max(0, total - paid). Never force 0 if paid < total!
  */
-export function getBillBalance(q: any): number {
+export function getBillBalance(q: any, paymentHistory?: any[]): number {
   if (!q) return 0;
-  if (q.status === "Paid") return 0;
   const total = Number(q.grand_total || q.total_amount || 0);
-  const paid = getBillPaidAmount(q);
+  const paid = getBillPaidAmount(q, paymentHistory);
   return Math.max(0, total - paid);
+}
+
+/**
+ * Returns the true status of a bill:
+ * - If paid >= total - 0.01: "Paid"
+ * - If paid > 0: "Partial"
+ * - Otherwise: preserves original status unless it was improperly set to "Paid"
+ */
+export function getBillStatus(q: any, paymentHistory?: any[]): string {
+  if (!q) return "Sent";
+  const total = Number(q.grand_total || q.total_amount || 0);
+  const paid = getBillPaidAmount(q, paymentHistory);
+  if (total > 0 && paid >= total - 0.01) return "Paid";
+  if (paid > 0) return "Partial";
+  if (q.status === "Paid") return "Partial";
+  return q.status || "Sent";
 }
 
 export interface UnifiedTransaction {
@@ -111,7 +141,7 @@ export function calculateUnifiedRevenue(
     const invNum = normKey(q.quote_number || q.quotation_number);
     if (invNum) seenBillInvoices.add(invNum);
 
-    const paid = getBillPaidAmount(q);
+    const paid = getBillPaidAmount(q, paymentHistory);
     if (paid > 0) {
       const history = invNum ? payHistoryByInvoice.get(invNum) : null;
 
@@ -189,7 +219,7 @@ export function calculateUnifiedRevenue(
   txns.sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
 
   const totalReceived = txns.reduce((s, t) => s + t.amount, 0);
-  const totalOutstanding = allBills.reduce((s, q) => s + getBillBalance(q), 0);
+  const totalOutstanding = allBills.reduce((s, q) => s + getBillBalance(q, paymentHistory), 0);
 
   return {
     allBills,
@@ -306,42 +336,139 @@ export async function saveBillPayment({
       await supabase.from("payment_history").delete().eq("id", matchingPayment.id);
     }
 
-    // 3. Recalculate client total_billed & outstanding
-    const { data: allClientBills } = await supabase
-      .from("quotations")
-      .select("id, grand_total, total_amount, is_bill, type, quotation_number, quote_number, amount_paid, status")
-      .eq("client_id", bill.client_id);
-
-    const invoices = (allClientBills || []).filter(
-      (b: any) => isBill(b) && b.status !== "Cancelled" && b.status !== "Draft"
-    );
-
-    const clientTotalBilled = invoices.reduce(
-      (s: number, b: any) => s + (b.grand_total || b.total_amount || 0),
-      0
-    );
-
-    const clientTotalPaid = invoices.reduce((s: number, b: any) => {
-      if (b.id === bill.id) return s + newPaid;
-      return s + getBillPaidAmount(b);
-    }, 0);
-
-    const clientOutstanding = Math.max(0, clientTotalBilled - clientTotalPaid);
-    const clientPaymentStatus =
-      clientOutstanding <= 0 ? "Paid" : clientTotalPaid > 0 ? "Partial" : "Overdue";
-
-    await supabase
-      .from("clients")
-      .update({
-        total_billed: clientTotalBilled,
-        outstanding: clientOutstanding,
-        payment_status: clientPaymentStatus,
-      })
-      .eq("id", bill.client_id);
+    // 3. Run centralized sync for this client's bills & payment history
+    await syncClientAndBillPayments(bill.client_id);
   }
 
   return {
     newPaid,
     newStatus,
   };
+}
+
+/**
+ * Synchronizes client payments and bill statuses completely between
+ * payment_history, quotations, and clients tables.
+ * Can be called whenever a payment is added/edited/deleted, or on page load.
+ */
+export async function syncClientAndBillPayments(clientId: string) {
+  if (!clientId) return null;
+  try {
+    // 1. Fetch payments for this client
+    const { data: allPayments, error: pErr } = await supabase
+      .from("payment_history")
+      .select("*")
+      .eq("client_id", clientId);
+    if (pErr) console.warn("[syncClientAndBillPayments] fetch payments error:", pErr.message);
+
+    // Deduplicate payments if duplicate entries exist (same date + amount + invoice)
+    const uniquePayments: any[] = [];
+    (allPayments || []).forEach((p: any) => {
+      const normInv = normKey(p.invoice_no);
+      const isDup = uniquePayments.some((u: any) => {
+        const uInv = normKey(u.invoice_no);
+        const matchInv = normInv && uInv ? normInv === uInv : true;
+        const matchAmt = Math.abs(Number(u.amount) - Number(p.amount)) < 0.01;
+        const matchDate = (u.date || "").slice(0, 10) === (p.date || "").slice(0, 10);
+        return matchInv && matchAmt && matchDate;
+      });
+      if (!isDup) uniquePayments.push(p);
+    });
+
+    // 2. Fetch all bills for this client
+    const { data: allQuotes, error: qErr } = await supabase
+      .from("quotations")
+      .select("id, quote_number, grand_total, total_amount, amount_paid, status, type, is_bill, created_at")
+      .eq("client_id", clientId)
+      .order("created_at", { ascending: true });
+    if (qErr) console.warn("[syncClientAndBillPayments] fetch bills error:", qErr.message);
+
+    const clientBills = (allQuotes || []).filter(
+      (b: any) => isBill(b) && b.status !== "Cancelled" && b.status !== "Draft"
+    );
+
+    const totalBilled = clientBills.reduce(
+      (s: number, b: any) => s + Number(b.grand_total || b.total_amount || 0),
+      0
+    );
+    const totalPaid = uniquePayments.reduce(
+      (s: number, p: any) => s + (Number(p.amount) || 0),
+      0
+    );
+
+    // Attribute payments to bills
+    const billPaidMap = new Map<string, number>();
+    const usedPaymentIds = new Set<string>();
+
+    // Step A: Explicit invoice matches
+    clientBills.forEach((b: any) => {
+      const bInv = normKey(b.quote_number);
+      let bPaid = 0;
+      uniquePayments.forEach((p: any) => {
+        const pInv = normKey(p.invoice_no);
+        if (bInv && pInv && bInv === pInv) {
+          bPaid += Number(p.amount || 0);
+          usedPaymentIds.add(p.id);
+        }
+      });
+      billPaidMap.set(b.id, bPaid);
+    });
+
+    // Step B: If client has unassigned payments (e.g. general advance without invoice #),
+    // apply them to the oldest unpaid bill(s)
+    let unassigned = uniquePayments
+      .filter((p: any) => !usedPaymentIds.has(p.id))
+      .reduce((s: number, p: any) => s + (Number(p.amount) || 0), 0);
+
+    if (unassigned > 0) {
+      for (const b of clientBills) {
+        const bTotal = Number(b.grand_total || b.total_amount || 0);
+        const currentPaid = billPaidMap.get(b.id) || 0;
+        const needed = Math.max(0, bTotal - currentPaid);
+        if (needed > 0) {
+          const apply = Math.min(unassigned, needed);
+          billPaidMap.set(b.id, currentPaid + apply);
+          unassigned -= apply;
+        }
+      }
+    }
+
+    // Step C: Update quotations in Supabase if changed
+    for (const b of clientBills) {
+      const bTotal = Number(b.grand_total || b.total_amount || 0);
+      const bPaid = billPaidMap.get(b.id) || 0;
+      const bStatus = bTotal > 0 && bPaid >= bTotal - 0.01 ? "Paid" : bPaid > 0 ? "Partial" : "Overdue";
+
+      if (Number(b.amount_paid || 0) !== bPaid || b.status !== bStatus) {
+        await supabase
+          .from("quotations")
+          .update({ amount_paid: bPaid, status: bStatus })
+          .eq("id", b.id);
+      }
+    }
+
+    // Step D: Update client record in Supabase
+    const outstanding = Math.max(0, totalBilled - totalPaid);
+    const paymentStatus = outstanding <= 0 && totalBilled > 0 ? "Paid" : (totalPaid > 0 ? "Partial" : "Overdue");
+
+    await supabase
+      .from("clients")
+      .update({
+        total_billed: totalBilled,
+        outstanding,
+        payment_status: paymentStatus,
+      })
+      .eq("id", clientId);
+
+    return {
+      totalBilled,
+      totalPaid,
+      outstanding,
+      paymentStatus,
+      billPaidMap,
+    };
+  } catch (err: any) {
+    console.error("[syncClientAndBillPayments] unexpected error:", err?.message || err);
+    return null;
+  }
 }

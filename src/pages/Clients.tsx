@@ -111,7 +111,7 @@ const Clients = () => {
 
       const clientPayments = paymentsByClient.get(c.id) || [];
       const historyPaid = clientPayments.reduce((s: number, p: any) => s + (p.amount || 0), 0);
-      const billsPaid = invoices.reduce((s: number, b: any) => s + getBillPaidAmount(b), 0);
+      const billsPaid = invoices.reduce((s: number, b: any) => s + getBillPaidAmount(b, clientPayments), 0);
       const totalPaid = Math.max(historyPaid, billsPaid);
 
       const outstanding = totalBilled > 0 ? Math.max(0, totalBilled - totalPaid) : (c.outstanding || 0);
@@ -122,7 +122,7 @@ const Clients = () => {
         serviceLabels: (servicesByClient.get(c.id) || []).map((s: any) => s.service_name),
         assignedEmployees: assignments.map((a: any) => a.employee_id),
         assignedEmployeeNames: assignments.map((a: any) => a.employees?.name).filter(Boolean),
-        paymentStatus: outstanding > 0 ? "Overdue" : (totalBilled > 0 ? "Paid" : (c.payment_status || "Paid")),
+        paymentStatus: outstanding > 0 ? (totalPaid > 0 ? "Partial" : "Overdue") : (totalBilled > 0 ? "Paid" : (c.payment_status || "Paid")),
         outstanding,
         totalBilled,
       };
