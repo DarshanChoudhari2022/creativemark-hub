@@ -90,7 +90,7 @@ const Dashboard = () => {
       const [cRes, lRes, eRes, qRes, pRes, evRes, tRes, payRes, expRes, projRes, salesRes, salRes] = await Promise.all([
         supabase.from("clients").select("*"),
         supabase.from("leads").select("*, employees!leads_assigned_to_fkey(name)"),
-        supabase.from("employees").select("*"),
+        supabase.from("employees").select("*, work_logs(amount)"),
         supabase.from("quotations").select("*"),
         supabase.from("partners").select("*, partner_leads(*), partner_ledger(*)"),
         supabase.from("calendar_events").select("*, calendar_event_assignments(employee_id, employees(name))"),
@@ -137,19 +137,33 @@ const Dashboard = () => {
     salaryPayments.reduce((s, p) => s + (Number(p.amount_paid) || 0), 0),
   [salaryPayments]);
 
+  // Per-employee Total Earned map (from work_logs)
+  const totalEarnedByEmployee = useMemo(() => {
+    const map: Record<string, number> = {};
+    employees.forEach((e: any) => {
+      const earned = (e.work_logs || []).reduce((s: number, l: any) => s + (Number(l.amount) || 0), 0);
+      map[e.id] = earned;
+    });
+    return map;
+  }, [employees]);
+
+  const totalEarnedAll = useMemo(() =>
+    Object.values(totalEarnedByEmployee).reduce((s, v) => s + v, 0),
+  [totalEarnedByEmployee]);
+
   // Per-employee disbursement breakdown for modal
   const distByEmployee = useMemo(() => {
-    const map: Record<string, { id: string; name: string; role: string; total: number; payments: any[] }> = {};
+    const map: Record<string, { id: string; name: string; role: string; total: number; totalEarned: number; payments: any[] }> = {};
     salaryPayments.forEach((p: any) => {
       const empId = p.employee_id || "unknown";
       const empName = p.employees?.name || "Unknown";
       const empRole = p.employees?.role || "";
-      if (!map[empId]) map[empId] = { id: empId, name: empName, role: empRole, total: 0, payments: [] };
+      if (!map[empId]) map[empId] = { id: empId, name: empName, role: empRole, total: 0, totalEarned: totalEarnedByEmployee[empId] || 0, payments: [] };
       map[empId].total += Number(p.amount_paid) || 0;
       map[empId].payments.push(p);
     });
     return Object.values(map).sort((a, b) => b.total - a.total);
-  }, [salaryPayments]);
+  }, [salaryPayments, totalEarnedByEmployee]);
 
   const filteredDistPayments = useMemo(() => {
     const q = distSearch.toLowerCase().trim();
@@ -1364,10 +1378,18 @@ const Dashboard = () => {
                   All salary and payment disbursements made to employees, searchable and filterable.
                 </DialogDescription>
               </div>
-              <div className="sm:text-right bg-background p-3 rounded-lg border border-border shadow-sm">
-                <div className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider">Total Distributed</div>
-                <div className="text-2xl font-black text-orange-600">
-                  <Masked placeholder="₹•••••">{formatINR(totalDistributed)}</Masked>
+              <div className="flex gap-3">
+                <div className="sm:text-right bg-background p-3 rounded-lg border border-border shadow-sm">
+                  <div className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider">Total Earned</div>
+                  <div className="text-2xl font-black text-emerald-600">
+                    <Masked placeholder="₹•••••">{formatINR(totalEarnedAll)}</Masked>
+                  </div>
+                </div>
+                <div className="sm:text-right bg-background p-3 rounded-lg border border-border shadow-sm">
+                  <div className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider">Total Distributed</div>
+                  <div className="text-2xl font-black text-orange-600">
+                    <Masked placeholder="₹•••••">{formatINR(totalDistributed)}</Masked>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1443,6 +1465,7 @@ const Dashboard = () => {
                     <TableHead className="text-xs font-bold text-foreground">Month / Period</TableHead>
                     <TableHead className="text-xs font-bold text-foreground">Method</TableHead>
                     <TableHead className="text-xs font-bold text-foreground">Reference</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground text-right">Total Earned</TableHead>
                     <TableHead className="text-xs font-bold text-foreground text-right">Amount Paid</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -1472,6 +1495,9 @@ const Dashboard = () => {
                         <TableCell className="text-muted-foreground max-w-[160px] truncate font-mono text-[11px]" title={p.reference || ""}>
                           {p.reference || "—"}
                         </TableCell>
+                        <TableCell className="text-right font-semibold text-emerald-600 text-sm">
+                          <Masked placeholder="₹•••••">{formatINR(totalEarnedByEmployee[p.employee_id] || 0)}</Masked>
+                        </TableCell>
                         <TableCell className="text-right font-extrabold text-orange-600 text-sm">
                           <Masked placeholder="₹•••••">-{formatINR(Number(p.amount_paid || 0))}</Masked>
                         </TableCell>
@@ -1479,7 +1505,7 @@ const Dashboard = () => {
                     ))
                   ) : (
                     <TableRow>
-                      <TableCell colSpan={7} className="text-center py-12 text-muted-foreground text-xs">
+                      <TableCell colSpan={8} className="text-center py-12 text-muted-foreground text-xs">
                         {salaryPayments.length === 0
                           ? "No salary disbursements recorded yet. Pay employees from the Employees page."
                           : "No records match your search or filter."}
@@ -1494,10 +1520,22 @@ const Dashboard = () => {
             <div className="flex flex-col sm:flex-row items-center justify-between gap-2 p-3.5 bg-orange-50 text-orange-950 rounded-lg border border-orange-200 text-xs shadow-xs">
               <div className="flex items-center gap-2 font-medium">
                 <CheckCircle2 className="h-4.5 w-4.5 text-orange-600 shrink-0" />
-                <span>Showing <strong>{filteredDistPayments.length}</strong> disbursement(s) summing up to:</span>
+                <span>Showing <strong>{filteredDistPayments.length}</strong> disbursement(s)</span>
               </div>
-              <div className="font-black text-base text-orange-700">
-                <Masked placeholder="₹•••••">{formatINR(filteredDistTotal)}</Masked>
+              <div className="flex items-center gap-4">
+                <div className="text-right">
+                  <div className="text-[10px] uppercase font-bold tracking-wider text-emerald-700">Total Earned</div>
+                  <div className="font-black text-base text-emerald-700">
+                    <Masked placeholder="₹•••••">{formatINR(totalEarnedAll)}</Masked>
+                  </div>
+                </div>
+                <div className="w-px h-8 bg-orange-300" />
+                <div className="text-right">
+                  <div className="text-[10px] uppercase font-bold tracking-wider text-orange-700">Total Distributed</div>
+                  <div className="font-black text-base text-orange-700">
+                    <Masked placeholder="₹•••••">{formatINR(filteredDistTotal)}</Masked>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
