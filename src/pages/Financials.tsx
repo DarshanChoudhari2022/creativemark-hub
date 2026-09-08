@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabase";
+import { calculateUnifiedRevenue } from "@/lib/payments";
 import { format } from "date-fns";
 import { 
   Wallet, 
@@ -89,12 +90,21 @@ const Financials = () => {
   const { update: updateExpense, remove: removeExpense } = useSupabaseTable("expenses");
 
   // Fetch Data
+  const { data: clients } = useQuery({
+    queryKey: ["clients"],
+    queryFn: async () => {
+      const { data, error } = await supabase.from("clients").select("*");
+      if (error) throw error;
+      return data || [];
+    },
+  });
+
   const { data: quotations } = useQuery({
     queryKey: ["quotations"],
     queryFn: async () => {
       const { data, error } = await supabase.from("quotations").select("*");
       if (error) throw error;
-      return data;
+      return data || [];
     },
   });
 
@@ -103,7 +113,7 @@ const Financials = () => {
     queryFn: async () => {
       const { data, error } = await supabase.from("expenses").select("*").order("date", { ascending: false });
       if (error) throw error;
-      return data;
+      return data || [];
     },
   });
 
@@ -112,7 +122,7 @@ const Financials = () => {
     queryFn: async () => {
       const { data, error } = await supabase.from("payment_history").select("*");
       if (error) throw error;
-      return data;
+      return data || [];
     },
   });
 
@@ -121,47 +131,39 @@ const Financials = () => {
     queryFn: async () => {
       const { data, error } = await supabase.from("projects").select("*, client:clients(name)");
       if (error) throw error;
-      return data;
+      return data || [];
     },
   });
 
-  // Single source of truth: quotations table (type='Bill' or is_bill or BL- prefix) — exact sum of amount_paid and grand_total
-  const allBills = quotations?.filter(q => (q.type === "Bill" || q.is_bill || (q.quotation_number || q.quote_number || "").startsWith("BL-")) && q.status !== "Cancelled" && q.status !== "Draft") || [];
-  const totalRevenue = allBills.reduce((acc, q) => acc + (Number(q.amount_paid) || 0), 0);
+  // Single source of truth: unified revenue calculation matching Dashboard & Clients
+  const {
+    allBills,
+    totalBilled,
+    totalReceived: totalRevenue,
+    totalOutstanding,
+    paymentTransactions,
+  } = calculateUnifiedRevenue(quotations || [], payments || [], clients || []);
 
-  const totalBilled = allBills.reduce((acc, q) => acc + (q.grand_total || q.total_amount || 0), 0);
-  const totalOutstanding = allBills.reduce((acc, q) => acc + (q.status === "Paid" ? 0 : Math.max(0, (q.grand_total || q.total_amount || 0) - (q.amount_paid || 0))), 0);
   const totalExpenses = expenses?.reduce((acc, e) => acc + (Number(e.amount) || 0), 0) || 0;
   const netProfit = totalRevenue - totalExpenses;
   const profitMargin = totalRevenue > 0 ? (netProfit / totalRevenue) * 100 : 0;
   
-  const unpaidCount = allBills.filter(q => (q.grand_total || q.total_amount || 0) - (q.amount_paid || 0) > 0 && q.status !== "Paid").length;
+  const unpaidCount = allBills.filter(q => (q.grand_total || q.total_amount || 0) - (Number(q.amount_paid) || 0) > 0 && q.status !== "Paid").length;
 
-  // Charts Data — uses allBills & payments as source of truth
+  // Charts Data — uses unified paymentTransactions & expenses
   const getMonthlyData = () => {
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const currentYear = new Date().getFullYear();
     const data = months.map(m => ({ name: m, revenue: 0, expenses: 0 }));
 
-    if (payments && payments.length > 0) {
-      payments.forEach(p => {
-        if (p.date || p.created_at) {
-          const date = new Date(p.date || p.created_at);
-          if (date.getFullYear() === currentYear) {
-            data[date.getMonth()].revenue += Number(p.amount || 0);
-          }
+    paymentTransactions.forEach(t => {
+      if (t.date) {
+        const date = new Date(t.date);
+        if (date.getFullYear() === currentYear) {
+          data[date.getMonth()].revenue += t.amount;
         }
-      });
-    } else {
-      allBills.forEach(q => {
-        if (q.date) {
-          const date = new Date(q.date);
-          if (date.getFullYear() === currentYear) {
-            data[date.getMonth()].revenue += (q.amount_paid || 0);
-          }
-        }
-      });
-    }
+      }
+    });
 
     expenses?.forEach(e => {
       if (e.date) {

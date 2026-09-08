@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect } from "react";
 import { useLocation } from "react-router-dom";
-import { Plus, FileText, Download, Send, Eye, Search, Trash2, CheckCircle, XCircle, CreditCard, Wallet, Briefcase, UserCheck, Users, DollarSign } from "lucide-react";
+import { Plus, FileText, Download, Send, Eye, Search, Trash2, CheckCircle, XCircle, CreditCard, Wallet, Briefcase, UserCheck, Users, DollarSign, Pencil } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -23,6 +23,7 @@ import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
 import { Masked } from "@/components/Masked";
 import { usePrivacyShield } from "@/contexts/PrivacyShieldContext";
+import { saveBillPayment, getBillPaidAmount, getBillBalance, isBill } from "@/lib/payments";
 import type { QuotationBillStatus, LineItem } from "@/types";
 
 const STATUS_COLORS: Record<string, string> = {
@@ -523,14 +524,15 @@ const Quotations = () => {
   // ── Record payment against a bill ──
   const openPayBill = (q: any) => {
     setPayBillTarget(q);
+    const existingPaid = getBillPaidAmount(q);
     setBillPayForm({
-      amount: 0,
-      date: new Date().toISOString().slice(0, 10),
+      amount: existingPaid,
+      date: q.received_at ? q.received_at.slice(0, 10) : new Date().toISOString().slice(0, 10),
       paymentMode: "UPI",
       chequeNo: "",
       transactionId: "",
       notes: "",
-      receivedByName: user?.name || "",
+      receivedByName: q.received_by_name || user?.name || "",
     });
     setPayBillOpen(true);
   };
@@ -621,109 +623,46 @@ const Quotations = () => {
   };
 
   const handleRecordBillPayment = async () => {
-    if (!payBillTarget || !billPayForm.amount || !billPayForm.date) { toast.error("Amount and date required"); return; }
+    if (!payBillTarget) return;
+    if (billPayForm.amount < 0) { toast.error("Amount cannot be negative"); return; }
     if (!billPayForm.receivedByName.trim()) { toast.error("Please enter who received the payment"); return; }
     if (paySaving) return;
 
     setPaySaving(true);
     try {
-      const billTotal = payBillTarget.grand_total || payBillTarget.total_amount || 0;
-      const currentPaid = payBillTarget.amount_paid || 0;
-      const newPaid = currentPaid + Number(billPayForm.amount);
-      const newStatus = newPaid >= billTotal ? "Paid" : "Partial";
+      const res = await saveBillPayment({
+        bill: payBillTarget,
+        amount: Number(billPayForm.amount),
+        date: billPayForm.date || new Date().toISOString().slice(0, 10),
+        paymentMode: billPayForm.paymentMode,
+        chequeNo: billPayForm.chequeNo,
+        transactionId: billPayForm.transactionId,
+        notes: billPayForm.notes,
+        receivedById: user?.id,
+        receivedByName: billPayForm.receivedByName.trim(),
+        allEmployees,
+      });
 
-      // 1. Update quotation's amount_paid, status, and received-by tracking
-      const { error: qErr } = await supabase.from("quotations").update({
-        amount_paid: newPaid,
-        status: newStatus,
-        received_by_id: user?.id || null,
-        received_by_name: billPayForm.receivedByName.trim(),
-        received_at: new Date().toISOString(),
-      }).eq("id", payBillTarget.id);
-      if (qErr) { toast.error("Failed to update bill: " + qErr.message); return; }
-
-      // Auto-create a work log for the receiving employee so their earnings are tracked
-      const receiverEmp = allEmployees.find(e => e.name === billPayForm.receivedByName.trim());
-      if (receiverEmp) {
-        await supabase.from("work_logs").insert({
-          employee_id: receiverEmp.id,
-          date: billPayForm.date,
-          client_id: payBillTarget.client_id || null,
-          work_type: "Payment Collection",
-          location: "Field",
-          hours: 0,
-          amount: Number(billPayForm.amount),
-          notes: `Collected payment for bill ${payBillTarget.quote_number}`,
-        });
+      if (!res.success) {
+        toast.error("Failed to update bill payment: " + res.error);
+        return;
       }
 
-      // 2. Insert into payment_history so ClientDetail stays in sync (preventing duplicate recordings)
-      if (payBillTarget.client_id) {
-        const invNo = payBillTarget.quote_number || payBillTarget.quotation_number || "";
-        const normInv = invNo.replace(/[\s\-_]/g, "").toLowerCase();
-        const formattedFormDate = (billPayForm.date || "").slice(0, 10);
-
-        const { data: existingPayments } = await supabase
-          .from("payment_history")
-          .select("id, amount, date, invoice_no")
-          .eq("client_id", payBillTarget.client_id);
-
-        const isDuplicate = (existingPayments || []).some((ep: any) => {
-          const epInv = (ep.invoice_no || "").replace(/[\s\-_]/g, "").toLowerCase();
-          const matchInv = normInv && epInv ? epInv === normInv : true;
-          const matchAmount = Math.abs(Number(ep.amount) - Number(billPayForm.amount)) < 0.01;
-          const epDateFormatted = (ep.date || "").slice(0, 10);
-          const matchDate = epDateFormatted === formattedFormDate;
-          return matchInv && matchAmount && matchDate;
-        });
-
-        if (!isDuplicate) {
-          await supabase.from("payment_history").insert({
-            client_id: payBillTarget.client_id,
-            invoice_no: invNo,
-            date: billPayForm.date,
-            amount: Number(billPayForm.amount),
-            status: "Paid",
-            payment_mode: billPayForm.paymentMode,
-            cheque_no: billPayForm.chequeNo || null,
-            transaction_id: billPayForm.transactionId || null,
-            notes: billPayForm.notes || `Payment against ${invNo}`,
-            received_by_id: user?.id || null,
-            received_by_name: billPayForm.receivedByName.trim(),
-          });
-        }
-
-        // 3. Recalculate client total_billed and outstanding directly from all bills (no double entry or drift)
-        const { data: allClientBills } = await supabase
-          .from("quotations")
-          .select("grand_total, total_amount, is_bill, type, quotation_number, quote_number, amount_paid, status")
-          .eq("client_id", payBillTarget.client_id);
-
-        const invoices = (allClientBills || []).filter((b: any) => (b.is_bill || b.type === "Bill" || (b.quotation_number || b.quote_number || "").startsWith("BL-")) && b.status !== "Cancelled" && b.status !== "Draft");
-        const totalBilled = invoices.reduce((s: number, b: any) => s + (b.grand_total || b.total_amount || 0), 0);
-        const totalPaid = invoices.reduce((s: number, b: any) => s + (b.amount_paid || 0), 0);
-        const outstanding = Math.max(0, totalBilled - totalPaid);
-
-        await supabase.from("clients").update({
-          total_billed: totalBilled,
-          outstanding,
-          payment_status: outstanding <= 0 ? "Paid" : "Overdue",
-        }).eq("id", payBillTarget.client_id);
-      }
-
-      // 4. Refresh local quotation state
+      // Refresh local quotation state
       setQuotations(prev => prev.map(x => x.id === payBillTarget.id ? {
         ...x,
-        amount_paid: newPaid,
-        status: newStatus,
+        amount_paid: res.newAmountPaid,
+        status: res.newStatus,
         received_by_id: user?.id || null,
         received_by_name: billPayForm.receivedByName.trim(),
         received_at: new Date().toISOString(),
       } : x));
 
-      toast.success(`₹${billPayForm.amount} recorded against ${payBillTarget.quote_number} by ${billPayForm.receivedByName}`);
+      toast.success(`Payment of ${formatINR(res.newAmountPaid)} updated for ${payBillTarget.quote_number}`);
       setPayBillOpen(false);
       setPayBillTarget(null);
+    } catch (err: any) {
+      toast.error("Error saving payment: " + (err?.message || "Unknown error"));
     } finally {
       setPaySaving(false);
     }
@@ -1064,9 +1003,8 @@ const Quotations = () => {
           <TableBody>
             {filtered.map((q) => {
               const totalAmt = q.grand_total || q.total_amount || 0;
-              const isPaidStatus = q.status === "Paid";
-              const paidAmt = isPaidStatus ? totalAmt : (q.amount_paid || 0);
-              const balanceAmt = isPaidStatus ? 0 : Math.max(0, totalAmt - paidAmt);
+              const paidAmt = isBill(q) ? getBillPaidAmount(q) : (q.status === "Paid" ? totalAmt : (q.amount_paid || 0));
+              const balanceAmt = isBill(q) ? getBillBalance(q) : (q.status === "Paid" ? 0 : Math.max(0, totalAmt - paidAmt));
               return (
                 <TableRow key={q.id}>
                   <TableCell><Badge variant="outline" className="text-[10px]">{q.type}</Badge></TableCell>
@@ -1082,8 +1020,21 @@ const Quotations = () => {
                     />
                   </TableCell>
                   <TableCell className="text-right font-bold"><Masked placeholder="₹•••••">{formatINR(totalAmt)}</Masked></TableCell>
-                  <TableCell className="text-right text-green-600 font-semibold text-sm"><Masked placeholder="₹•••••">{q.type === "Bill" && paidAmt > 0 ? formatINR(paidAmt) : "—"}</Masked></TableCell>
-                  <TableCell className={`text-right font-bold text-sm ${q.type === "Bill" && balanceAmt > 0 ? "text-primary" : ""}`}><Masked placeholder="₹•••••">{q.type === "Bill" ? formatINR(balanceAmt) : "—"}</Masked></TableCell>
+                  <TableCell className="text-right">
+                    {isBill(q) ? (
+                      <button
+                        onClick={() => openPayBill(q)}
+                        className="inline-flex items-center gap-1.5 text-green-600 font-semibold text-sm hover:underline hover:text-green-700 group transition-colors cursor-pointer"
+                        title="Click to update payment received"
+                      >
+                        <Masked placeholder="₹•••••">{paidAmt > 0 ? formatINR(paidAmt) : "₹0 (Unpaid)"}</Masked>
+                        <Pencil className="h-3 w-3 opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground" />
+                      </button>
+                    ) : (
+                      <span className="text-muted-foreground text-sm">—</span>
+                    )}
+                  </TableCell>
+                  <TableCell className={`text-right font-bold text-sm ${isBill(q) && balanceAmt > 0 ? "text-primary" : ""}`}><Masked placeholder="₹•••••">{isBill(q) ? formatINR(balanceAmt) : "—"}</Masked></TableCell>
                 <TableCell className="text-sm">
                   {q.received_by_name ? (
                     <div className="flex items-center gap-1.5">
@@ -1106,12 +1057,12 @@ const Quotations = () => {
                 </TableCell>
                 <TableCell className="text-right">
                     <div className="flex items-center justify-end gap-1">
-                      {q.type === "Bill" && q.status !== "Paid" && (
-                        <Button size="sm" variant="ghost" className="h-8 px-2 text-amber-600 hover:bg-amber-50" onClick={() => openPayBill(q)} title="Record Payment">
+                      {isBill(q) && (
+                        <Button size="sm" variant="ghost" className="h-8 px-2 text-amber-600 hover:bg-amber-50" onClick={() => openPayBill(q)} title="Update Payment Received">
                           <Wallet className="h-4 w-4" />
                         </Button>
                       )}
-                      {q.type === "Bill" && (q.amount_paid || 0) > 0 && (
+                      {isBill(q) && (q.amount_paid || 0) > 0 && (
                         <Button size="sm" variant="ghost" className="h-8 px-2 text-purple-600 hover:bg-purple-50" onClick={() => openDistributeBill(q)} title="Distribute Payment">
                           <Users className="h-4 w-4" />
                         </Button>
@@ -1234,110 +1185,163 @@ const Quotations = () => {
         )}
       </Dialog>
 
-      {/* Record Payment Dialog */}
+      {/* Record / Update Payment Dialog */}
       <Dialog open={payBillOpen} onOpenChange={(open) => { if (!open) { setPayBillOpen(false); setPayBillTarget(null); } }}>
-        {payBillTarget && (
-          <DialogContent className="max-w-md">
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-2">
-                <Wallet className="h-5 w-5 text-amber-600" />
-                Record Payment — {payBillTarget.quote_number}
-              </DialogTitle>
-            </DialogHeader>
-            <div className="space-y-3">
-              <div className="p-3 bg-muted/30 rounded-lg text-sm space-y-1">
-                <div className="flex justify-between"><span className="text-muted-foreground">Bill Total:</span><span className="font-bold">{formatINR(payBillTarget.grand_total || 0)}</span></div>
-                <div className="flex justify-between"><span className="text-muted-foreground">Already Paid:</span><span className="text-green-600 font-semibold">{formatINR(payBillTarget.amount_paid || 0)}</span></div>
-                <div className="flex justify-between border-t pt-1"><span className="text-muted-foreground">Balance Due:</span><span className="font-bold text-primary">{formatINR((payBillTarget.grand_total || 0) - (payBillTarget.amount_paid || 0))}</span></div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div><Label>Amount (₹) *</Label><Input type="number" value={billPayForm.amount || ""} onChange={e => setBillPayForm(f => ({ ...f, amount: Number(e.target.value) }))} placeholder="Enter amount" /></div>
-                <div><Label>Date *</Label><Input type="date" value={billPayForm.date} onChange={e => setBillPayForm(f => ({ ...f, date: e.target.value }))} /></div>
-              </div>
-              <div>
-                <Label>Payment Mode</Label>
-                <Select value={billPayForm.paymentMode} onValueChange={v => setBillPayForm(f => ({ ...f, paymentMode: v }))}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {["UPI", "Cash", "Bank Transfer", "Cheque", "Other"].map(m => <SelectItem key={m} value={m}>{m}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              </div>
-              {billPayForm.paymentMode === "Cheque" && (
-                <div><Label>Cheque Number</Label><Input value={billPayForm.chequeNo} onChange={e => setBillPayForm(f => ({ ...f, chequeNo: e.target.value }))} /></div>
-              )}
-              {billPayForm.paymentMode !== "Cash" && billPayForm.paymentMode !== "Cheque" && (
-                <div><Label>Transaction ID / Ref</Label><Input value={billPayForm.transactionId} onChange={e => setBillPayForm(f => ({ ...f, transactionId: e.target.value }))} placeholder="UTR / Ref number" /></div>
-              )}
-              <div><Label>Notes</Label><Input value={billPayForm.notes} onChange={e => setBillPayForm(f => ({ ...f, notes: e.target.value }))} placeholder="Optional notes" /></div>
+        {payBillTarget && (() => {
+          const totalAmt = payBillTarget.grand_total || payBillTarget.total_amount || 0;
+          const currentPaid = getBillPaidAmount(payBillTarget);
+          const enteredAmt = Number(billPayForm.amount) || 0;
+          const newBalance = Math.max(0, totalAmt - enteredAmt);
+          return (
+            <DialogContent className="max-w-md">
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2">
+                  <Wallet className="h-5 w-5 text-amber-600" />
+                  Update Payment Received — {payBillTarget.quote_number}
+                </DialogTitle>
+              </DialogHeader>
+              <div className="space-y-3">
+                <div className="p-3 bg-muted/30 rounded-lg text-sm space-y-1">
+                  <div className="flex justify-between"><span className="text-muted-foreground">Bill Total:</span><span className="font-bold">{formatINR(totalAmt)}</span></div>
+                  <div className="flex justify-between"><span className="text-muted-foreground">Current Recorded Paid:</span><span className="text-green-600 font-semibold">{formatINR(currentPaid)}</span></div>
+                  <div className="flex justify-between border-t pt-1">
+                    <span className="text-muted-foreground">New Balance Due:</span>
+                    <span className={`font-bold ${newBalance > 0 ? "text-primary" : "text-green-600 font-extrabold"}`}>
+                      {newBalance <= 0 ? "PAID IN FULL" : formatINR(newBalance)}
+                    </span>
+                  </div>
+                </div>
 
-              {/* Received By — full employee dropdown + custom option.
-                  This name drives the Cash in Hand / Cash Custody log that tracks
-                  who is currently holding this payment until it's distributed. */}
-              <div className="border-t pt-3 space-y-2">
-                <Label className="flex items-center gap-1.5">
-                  <UserCheck className="h-3.5 w-3.5 text-green-600" />
-                  Received By *
-                </Label>
-                <Select
-                  value={
-                    billPayForm.receivedByName === ""
-                      ? ""
-                      : billPayForm.receivedByName === (user?.name || "__me__")
-                      ? "__me__"
-                      : allEmployees.some(e => e.name === billPayForm.receivedByName)
-                      ? `emp:${allEmployees.find(e => e.name === billPayForm.receivedByName)!.id}`
-                      : "__custom__"
-                  }
-                  onValueChange={(v) => {
-                    if (v === "__me__") setBillPayForm(f => ({ ...f, receivedByName: user?.name || "" }));
-                    else if (v === "__custom__") setBillPayForm(f => ({ ...f, receivedByName: "" }));
-                    else if (v.startsWith("emp:")) {
-                      const emp = allEmployees.find(e => e.id === v.slice(4));
-                      if (emp) setBillPayForm(f => ({ ...f, receivedByName: emp.name }));
-                    }
-                  }}
-                >
-                  <SelectTrigger className="font-semibold">
-                    <SelectValue placeholder="Select employee…" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {user?.name && (
-                      <SelectItem value="__me__">Me ({user.name})</SelectItem>
-                    )}
-                    {allEmployees.length > 0 && (
-                      <>
-                        <div className="px-2 py-1 text-[10px] font-bold text-muted-foreground uppercase tracking-wider">
-                          All Employees ({allEmployees.length})
-                        </div>
-                        {allEmployees.map(emp => (
-                          <SelectItem key={emp.id} value={`emp:${emp.id}`}>{emp.name}</SelectItem>
-                        ))}
-                      </>
-                    )}
-                    <SelectItem value="__custom__">✏️ Custom name…</SelectItem>
-                  </SelectContent>
-                </Select>
-                {/* Show free-text input when Custom is picked OR name doesn't match any employee */}
-                {(!allEmployees.some(e => e.name === billPayForm.receivedByName) && billPayForm.receivedByName !== (user?.name || "__never__")) && (
-                  <Input
-                    value={billPayForm.receivedByName}
-                    onChange={e => setBillPayForm(f => ({ ...f, receivedByName: e.target.value }))}
-                    placeholder="Type a name (e.g. Cashier, Partner-XYZ)"
-                    className="font-semibold"
-                  />
+                {/* Quick Fill Helpers */}
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="text-xs h-7 border-green-300 text-green-700 hover:bg-green-50"
+                    onClick={() => setBillPayForm(f => ({ ...f, amount: totalAmt }))}
+                  >
+                    Full Payment ({formatINR(totalAmt)})
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="text-xs h-7 border-amber-300 text-amber-700 hover:bg-amber-50"
+                    onClick={() => setBillPayForm(f => ({ ...f, amount: Math.round(totalAmt / 2) }))}
+                  >
+                    50% ({formatINR(Math.round(totalAmt / 2))})
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="text-xs h-7 text-muted-foreground hover:text-red-600"
+                    onClick={() => setBillPayForm(f => ({ ...f, amount: 0 }))}
+                  >
+                    Clear (₹0)
+                  </Button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <Label>Payment Received (₹) *</Label>
+                    <Input
+                      type="number"
+                      min="0"
+                      value={billPayForm.amount === 0 ? "" : billPayForm.amount}
+                      onChange={e => setBillPayForm(f => ({ ...f, amount: Number(e.target.value) }))}
+                      placeholder="Total received"
+                      className="font-bold text-base text-green-700"
+                    />
+                  </div>
+                  <div><Label>Payment Date *</Label><Input type="date" value={billPayForm.date} onChange={e => setBillPayForm(f => ({ ...f, date: e.target.value }))} /></div>
+                </div>
+                <div>
+                  <Label>Payment Mode</Label>
+                  <Select value={billPayForm.paymentMode} onValueChange={v => setBillPayForm(f => ({ ...f, paymentMode: v }))}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {["UPI", "Cash", "Bank Transfer", "Cheque", "Other"].map(m => <SelectItem key={m} value={m}>{m}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+                {billPayForm.paymentMode === "Cheque" && (
+                  <div><Label>Cheque Number</Label><Input value={billPayForm.chequeNo} onChange={e => setBillPayForm(f => ({ ...f, chequeNo: e.target.value }))} /></div>
                 )}
-                <p className="text-[10px] text-muted-foreground">
-                  This person becomes the custodian of the cash. A cash-in-hand entry is created automatically and clears once they distribute the amount in the project's Money Distribution tab.
-                </p>
+                {billPayForm.paymentMode !== "Cash" && billPayForm.paymentMode !== "Cheque" && (
+                  <div><Label>Transaction ID / Ref</Label><Input value={billPayForm.transactionId} onChange={e => setBillPayForm(f => ({ ...f, transactionId: e.target.value }))} placeholder="UTR / Ref number" /></div>
+                )}
+                <div><Label>Notes</Label><Input value={billPayForm.notes} onChange={e => setBillPayForm(f => ({ ...f, notes: e.target.value }))} placeholder="Optional notes" /></div>
+
+                {/* Received By — full employee dropdown + custom option */}
+                <div className="border-t pt-3 space-y-2">
+                  <Label className="flex items-center gap-1.5">
+                    <UserCheck className="h-3.5 w-3.5 text-green-600" />
+                    Received By *
+                  </Label>
+                  <Select
+                    value={
+                      billPayForm.receivedByName === ""
+                        ? ""
+                        : billPayForm.receivedByName === (user?.name || "__me__")
+                        ? "__me__"
+                        : allEmployees.some(e => e.name === billPayForm.receivedByName)
+                        ? `emp:${allEmployees.find(e => e.name === billPayForm.receivedByName)!.id}`
+                        : "__custom__"
+                    }
+                    onValueChange={(v) => {
+                      if (v === "__me__") setBillPayForm(f => ({ ...f, receivedByName: user?.name || "" }));
+                      else if (v === "__custom__") setBillPayForm(f => ({ ...f, receivedByName: "" }));
+                      else if (v.startsWith("emp:")) {
+                        const emp = allEmployees.find(e => e.id === v.slice(4));
+                        if (emp) setBillPayForm(f => ({ ...f, receivedByName: emp.name }));
+                      }
+                    }}
+                  >
+                    <SelectTrigger className="font-semibold">
+                      <SelectValue placeholder="Select employee…" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {user?.name && (
+                        <SelectItem value="__me__">Me ({user.name})</SelectItem>
+                      )}
+                      {allEmployees.length > 0 && (
+                        <>
+                          <div className="px-2 py-1 text-[10px] font-bold text-muted-foreground uppercase tracking-wider">
+                            All Employees ({allEmployees.length})
+                          </div>
+                          {allEmployees.map(emp => (
+                            <SelectItem key={emp.id} value={`emp:${emp.id}`}>{emp.name}</SelectItem>
+                          ))}
+                        </>
+                      )}
+                      <SelectItem value="__custom__">✏️ Custom name…</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  {/* Show free-text input when Custom is picked OR name doesn't match any employee */}
+                  {(!allEmployees.some(e => e.name === billPayForm.receivedByName) && billPayForm.receivedByName !== (user?.name || "__never__")) && (
+                    <Input
+                      value={billPayForm.receivedByName}
+                      onChange={e => setBillPayForm(f => ({ ...f, receivedByName: e.target.value }))}
+                      placeholder="Type a name (e.g. Cashier, Partner-XYZ)"
+                      className="font-semibold"
+                    />
+                  )}
+                  <p className="text-[10px] text-muted-foreground">
+                    This person becomes the custodian of the cash. A cash-in-hand entry is created automatically and clears once they distribute the amount in the project's Money Distribution tab.
+                  </p>
+                </div>
               </div>
-            </div>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setPayBillOpen(false)}>Cancel</Button>
-              <Button className="bg-primary hover:bg-primary-hover" onClick={handleRecordBillPayment}>Record Payment</Button>
-            </DialogFooter>
-          </DialogContent>
-        )}
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setPayBillOpen(false)}>Cancel</Button>
+                <Button className="bg-primary hover:bg-primary-hover" disabled={paySaving} onClick={handleRecordBillPayment}>
+                  {paySaving ? "Saving…" : "Save Payment"}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          );
+        })()}
       </Dialog>
 
       {/* Bill Distribution Dialog */}

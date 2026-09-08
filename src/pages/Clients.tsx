@@ -19,6 +19,7 @@ import { formatINR, isValidIndianPhone, waLink, smsLink } from "@/lib/format";
 import { WHATSAPP_TEMPLATES } from "@/data/whatsappTemplates";
 import { usePrivacyShield } from "@/contexts/PrivacyShieldContext";
 import { toast } from "sonner";
+import { getBillPaidAmount } from "@/lib/payments";
 import type { ClientCategory, PaymentStatus, Client } from "@/types";
 
 const CATEGORY_COLORS: Record<ClientCategory, string> = {
@@ -110,7 +111,7 @@ const Clients = () => {
 
       const clientPayments = paymentsByClient.get(c.id) || [];
       const historyPaid = clientPayments.reduce((s: number, p: any) => s + (p.amount || 0), 0);
-      const billsPaid = invoices.reduce((s: number, b: any) => s + (b.status === "Paid" ? (b.grand_total || b.total_amount || 0) : (b.amount_paid || 0)), 0);
+      const billsPaid = invoices.reduce((s: number, b: any) => s + getBillPaidAmount(b), 0);
       const totalPaid = Math.max(historyPaid, billsPaid);
 
       const outstanding = totalBilled > 0 ? Math.max(0, totalBilled - totalPaid) : (c.outstanding || 0);

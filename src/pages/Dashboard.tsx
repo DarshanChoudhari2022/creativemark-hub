@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from "react";
 import { Card } from "@/components/ui/card";
-import { Users, Target, Wallet, UserCog, Handshake, TrendingUp, Calendar, AlertTriangle, Clock, ArrowUpRight, MessageSquare, Zap, Bell, PiggyBank, Package, ShoppingCart, Search, CheckCircle2, Trash2 } from "lucide-react";
+import { Users, Target, Wallet, UserCog, Handshake, TrendingUp, Calendar, AlertTriangle, Clock, ArrowUpRight, MessageSquare, Zap, Bell, PiggyBank, Package, ShoppingCart, Search, CheckCircle2, Trash2, Receipt, Plus } from "lucide-react";
 import { BarChart, Bar, XAxis, YAxis, ResponsiveContainer, Tooltip, PieChart, Pie, Cell, CartesianGrid, AreaChart, Area } from "recharts";
 import { WA_TEMPLATES } from "@/data/recoveries";
 import { formatINR, formatINRCompact, formatDateDDMMYYYY, waLink } from "@/lib/format";
@@ -15,6 +15,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { calculateUnifiedRevenue } from "@/lib/payments";
 
 /* KPI card with accent strip */
 const KPI = ({ icon: Icon, label, value, hint, hintColor, accent, onClick }: {
@@ -62,6 +65,19 @@ const Dashboard = () => {
   const [receivedSearch, setReceivedSearch] = useState("");
   const [receivedModeFilter, setReceivedModeFilter] = useState("all");
 
+  // Expenses management & entry modal
+  const [expenseModalOpen, setExpenseModalOpen] = useState(false);
+  const [expenseSearch, setExpenseSearch] = useState("");
+  const [expenseCatFilter, setExpenseCatFilter] = useState("all");
+  const [newExpenseForm, setNewExpenseForm] = useState({
+    title: "",
+    amount: "",
+    category: "Other",
+    date: new Date().toISOString().slice(0, 10),
+    description: "",
+  });
+  const [expenseSaving, setExpenseSaving] = useState(false);
+
   useEffect(() => {
     const fetchAll = async () => {
       setLoading(true);
@@ -94,23 +110,33 @@ const Dashboard = () => {
     fetchAll();
   }, []);
 
-  // ── Single source of truth: quotations table — exact sum of amount_paid & grand_total ──
-  const allBills = useMemo(() => 
-    quotations.filter(q => (q.type === "Bill" || q.is_bill || (q.quotation_number || q.quote_number || "").startsWith("BL-")) && q.status !== "Cancelled" && q.status !== "Draft"),
-  [quotations]);
+  // Single source of truth: unified revenue calculation matching Financials & Clients
+  const {
+    allBills,
+    totalBilled,
+    totalReceived,
+    totalOutstanding,
+    paymentTransactions,
+  } = useMemo(() => 
+    calculateUnifiedRevenue(quotations, payments, clients),
+  [quotations, payments, clients]);
+
+  const totalExpenses = useMemo(() => 
+    expenses.reduce((s, e) => s + (Number(e.amount) || 0), 0), 
+  [expenses]);
 
   const totalDistributed = useMemo(() => 
-    expenses.filter(e => e.category === 'Salary').reduce((s, e) => s + (e.amount || 0), 0), 
+    expenses.filter(e => e.category === 'Salary').reduce((s, e) => s + (Number(e.amount) || 0), 0), 
   [expenses]);
 
   const activeClients = useMemo(() => clients.filter(c => c.status === "Active").length, [clients]);
   const activeLeads = useMemo(() => leads.filter(l => l.stage !== "Converted" && l.stage !== "Lost").length, [leads]);
   const overdueQuotations = useMemo(() =>
-    quotations.filter(q => q.type === "Bill" && q.status === "Overdue").length, [quotations]);
+    allBills.filter(q => q.status === "Overdue" || (q.due_date && new Date(q.due_date) < new Date() && q.status !== "Paid")).length, [allBills]);
   const partnerLeads = useMemo(() =>
     partners.reduce((s, p) => s + (p.partner_leads?.length || 0), 0), [partners]);
 
-  // ── Revenue chart (monthly from quotations & payment_history) ──
+  // ── Revenue chart (monthly from unified bills & payment transactions) ──
   const revenueData = useMemo(() => {
     const months: Record<string, { received: number; billed: number }> = {};
     const now = new Date();
@@ -124,31 +150,21 @@ const Dashboard = () => {
       const d = new Date(q.date || q.created_at);
       const key = d.toLocaleString("default", { month: "short" });
       if (months[key]) {
-        months[key].billed += q.grand_total || 0;
+        months[key].billed += Number(q.grand_total || q.total_amount || 0);
       }
     });
 
-    if (payments && payments.length > 0) {
-      payments.forEach(p => {
-        if (!p.date && !p.created_at) return;
-        const d = new Date(p.date || p.created_at);
-        const key = d.toLocaleString("default", { month: "short" });
-        if (months[key]) {
-          months[key].received += Number(p.amount || 0);
-        }
-      });
-    } else {
-      allBills.forEach(q => {
-        if (!q.date && !q.created_at) return;
-        const d = new Date(q.date || q.created_at);
-        const key = d.toLocaleString("default", { month: "short" });
-        if (months[key]) {
-          months[key].received += q.amount_paid || 0;
-        }
-      });
-    }
+    paymentTransactions.forEach(p => {
+      if (!p.date) return;
+      const d = new Date(p.date);
+      const key = d.toLocaleString("default", { month: "short" });
+      if (months[key]) {
+        months[key].received += Number(p.amount || 0);
+      }
+    });
+
     return Object.entries(months).map(([month, data]) => ({ month, ...data }));
-  }, [allBills, payments]);
+  }, [allBills, paymentTransactions]);
 
   // ── Product (Project) sales aggregations ────────────────────────
   const productPerformance = useMemo(() => {
@@ -331,119 +347,7 @@ const Dashboard = () => {
   }, [employees]);
 
   const { maskAmount } = useMask();
-  const kpiIcons = [Wallet, Wallet, Users, Target, AlertTriangle, Handshake];
-
-  // Helper to normalize invoice numbers (strip spaces, dashes, underscores)
-  const normKey = (str?: string) => (str || "").replace(/[\s\-_]/g, "").toLowerCase();
-
-  // ── Payment Breakdown for Amount Received — normalized invoice matching & strict deduplication ──
-  // ── Payment Breakdown for Amount Received — normalized invoice matching & strict deduplication ──
-  const paymentTransactions = useMemo(() => {
-    const clientMap = new Map<string, string>();
-    (clients || []).forEach((c: any) => {
-      if (c.id) clientMap.set(c.id, c.name || c.organization || "Client");
-    });
-
-    const payHistoryByInvoice = new Map<string, any[]>();
-    (payments || []).forEach((p: any) => {
-      const inv = normKey(p.invoice_no);
-      if (inv) {
-        const list = payHistoryByInvoice.get(inv) || [];
-        list.push(p);
-        payHistoryByInvoice.set(inv, list);
-      }
-    });
-
-    const txns: any[] = [];
-    const seenSignatures = new Set<string>();
-
-    allBills.forEach((q: any) => {
-      const paid = Number(q.amount_paid || 0);
-      if (paid > 0) {
-        const invNum = normKey(q.quote_number || q.quotation_number);
-        const history = invNum ? payHistoryByInvoice.get(invNum) : null;
-
-        if (history && history.length > 0) {
-          history.forEach(p => {
-            const pDate = (p.date || p.created_at || q.date || "").slice(0, 10);
-            const sig = `${normKey(q.client_id || q.client_name)}-${invNum}-${Number(p.amount)}-${pDate}`;
-            
-            if (!seenSignatures.has(sig)) {
-              seenSignatures.add(sig);
-              txns.push({
-                id: p.id || sig,
-                paymentHistoryId: p.id || null,
-                quotationId: q.id,
-                date: p.date || p.created_at || q.date || "",
-                clientName: clientMap.get(q.client_id) || q.client_name || p.client_name || "Client",
-                invoiceNo: q.quote_number || q.quotation_number || "Bill",
-                amount: Number(p.amount || 0),
-                paymentMode: p.payment_mode || p.paymentMode || "Cash",
-                transactionId: p.transaction_id || "",
-                chequeNo: p.cheque_no || "",
-                notes: p.notes || `Payment against ${q.quote_number || q.quotation_number}`,
-              });
-            }
-          });
-        } else {
-          const qDate = (q.received_at || q.date || q.created_at || "").slice(0, 10);
-          const sig = `${normKey(q.client_id || q.client_name)}-${invNum}-${paid}-${qDate}`;
-          if (!seenSignatures.has(sig)) {
-            seenSignatures.add(sig);
-            txns.push({
-              id: `q-${q.id}`,
-              paymentHistoryId: null,
-              quotationId: q.id,
-              date: q.received_at || q.date || q.created_at || "",
-              clientName: clientMap.get(q.client_id) || q.client_name || "Client",
-              invoiceNo: q.quote_number || q.quotation_number || "Bill",
-              amount: paid,
-              paymentMode: q.payment_mode || "Bank/Cash",
-              transactionId: "",
-              chequeNo: "",
-              notes: q.received_by_name ? `Received by ${q.received_by_name}` : `Bill payment against ${q.quote_number || q.quotation_number}`,
-            });
-          }
-        }
-      }
-    });
-
-    // Also include any standalone payments in payment_history that were not matched to any bill above
-    (payments || []).forEach((p: any) => {
-      const pAmt = Number(p.amount || 0);
-      if (pAmt > 0) {
-        const pDate = (p.date || p.created_at || "").slice(0, 10);
-        const pInv = normKey(p.invoice_no);
-        const sig = `${normKey(p.client_id)}-${pInv}-${pAmt}-${pDate}`;
-        if (!seenSignatures.has(sig)) {
-          seenSignatures.add(sig);
-          txns.push({
-            id: p.id || sig,
-            paymentHistoryId: p.id,
-            quotationId: null,
-            date: p.date || p.created_at || "",
-            clientName: clientMap.get(p.client_id) || p.client_name || "Client",
-            invoiceNo: p.invoice_no || "Payment Record",
-            amount: pAmt,
-            paymentMode: p.payment_mode || p.paymentMode || "Cash",
-            transactionId: p.transaction_id || "",
-            chequeNo: p.cheque_no || "",
-            notes: p.notes || "Client payment",
-          });
-        }
-      }
-    });
-
-    return txns.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }, [allBills, payments, clients]);
-
-  const totalReceived = useMemo(() => 
-    paymentTransactions.reduce((s, t) => s + t.amount, 0),
-  [paymentTransactions]);
-
-  const totalOutstanding = useMemo(() => 
-    allBills.reduce((s, q) => s + (q.status === "Paid" ? 0 : Math.max(0, (q.grand_total || q.total_amount || 0) - (q.amount_paid || 0))), 0),
-  [allBills]);
+  const kpiIcons = [Wallet, AlertTriangle, Receipt, Wallet, Users, Target, UserCog];
 
   const filteredTransactions = useMemo(() => {
     return paymentTransactions.filter(t => {
@@ -461,6 +365,67 @@ const Dashboard = () => {
   const filteredTotal = useMemo(() => {
     return filteredTransactions.reduce((s, t) => s + t.amount, 0);
   }, [filteredTransactions]);
+
+  // Expense quick management handlers
+  const handleCreateExpense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newExpenseForm.title.trim() || !newExpenseForm.amount) {
+      toast.error("Please enter expense title and amount");
+      return;
+    }
+    setExpenseSaving(true);
+    try {
+      const payload = {
+        title: newExpenseForm.title.trim(),
+        amount: Number(newExpenseForm.amount),
+        category: newExpenseForm.category,
+        date: newExpenseForm.date || new Date().toISOString().slice(0, 10),
+        description: newExpenseForm.description.trim() || null,
+      };
+      const { data, error } = await supabase.from("expenses").insert([payload]).select().single();
+      if (error) throw error;
+      setExpenses(prev => [data, ...prev]);
+      toast.success(`Expense of ${formatINR(Number(newExpenseForm.amount))} logged!`);
+      setNewExpenseForm({
+        title: "",
+        amount: "",
+        category: "Other",
+        date: new Date().toISOString().slice(0, 10),
+        description: "",
+      });
+    } catch (err: any) {
+      toast.error("Failed to record expense: " + (err.message || err));
+    } finally {
+      setExpenseSaving(false);
+    }
+  };
+
+  const handleDeleteExpense = async (expId: string, title: string, amount: number) => {
+    if (!window.confirm(`Delete expense "${title}" of ${formatINR(amount)}?`)) return;
+    try {
+      const { error } = await supabase.from("expenses").delete().eq("id", expId);
+      if (error) throw error;
+      setExpenses(prev => prev.filter(e => e.id !== expId));
+      toast.success("Expense deleted");
+    } catch (err: any) {
+      toast.error("Failed to delete expense: " + (err.message || err));
+    }
+  };
+
+  const filteredExpenses = useMemo(() => {
+    return expenses.filter(e => {
+      const q = expenseSearch.toLowerCase().trim();
+      const matchesSearch = !q ||
+        (e.title || "").toLowerCase().includes(q) ||
+        (e.description || "").toLowerCase().includes(q);
+      const matchesCat = expenseCatFilter === "all" || (e.category || "").toLowerCase() === expenseCatFilter.toLowerCase();
+      return matchesSearch && matchesCat;
+    });
+  }, [expenses, expenseSearch, expenseCatFilter]);
+
+  const filteredExpensesTotal = useMemo(() => {
+    return filteredExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  }, [filteredExpenses]);
 
   const handleDeleteTransaction = async (tx: any) => {
     if (!window.confirm(`Are you sure you want to delete payment of ${formatINR(tx.amount)} for ${tx.clientName}?`)) return;
@@ -536,10 +501,10 @@ const Dashboard = () => {
     return (
       <div>
         <PageHeader title="Dashboard" subtitle={`Welcome back · ${formatDateDDMMYYYY()}`} />
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4 mb-6">
-          {Array.from({ length: 6 }).map((_, i) => (
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-3.5 mb-6">
+          {Array.from({ length: 7 }).map((_, i) => (
             <div key={i} className="kpi-card animate-pulse">
-              <div className="h-4 w-24 bg-muted rounded mb-3" />
+              <div className="h-4 w-20 bg-muted rounded mb-3" />
               <div className="h-8 w-16 bg-muted rounded" />
             </div>
           ))}
@@ -549,11 +514,12 @@ const Dashboard = () => {
   }
 
   const kpiData = [
-    { title: "Amount Received", value: maskAmount(formatINRCompact(totalReceived)), hint: "Click to view breakdown →", accent: false, onClick: () => setReceivedModalOpen(true) },
+    { title: "Amount Received", value: maskAmount(formatINRCompact(totalReceived)), hint: "Click for breakdown →", accent: false, onClick: () => setReceivedModalOpen(true) },
     { title: "Amount Pending", value: maskAmount(formatINRCompact(totalOutstanding)), accent: totalOutstanding > 0, onClick: () => navigate("/recovery") },
+    { title: "Total Expenses", value: maskAmount(formatINRCompact(totalExpenses)), hint: "Click to log / view →", accent: false, onClick: () => setExpenseModalOpen(true) },
     { title: "Distributed", value: maskAmount(formatINRCompact(totalDistributed)), accent: false, onClick: () => navigate("/financials") },
     { title: "Active Leads", value: String(activeLeads), accent: false, onClick: () => navigate("/leads") },
-    { title: "Overdue Bills", value: String(overdueQuotations), accent: true, onClick: () => navigate("/quotations") },
+    { title: "Overdue Bills", value: String(overdueQuotations), accent: overdueQuotations > 0, onClick: () => navigate("/quotations") },
     { title: "Active Clients", value: String(activeClients), accent: false, onClick: () => navigate("/clients") },
   ];
 
@@ -562,7 +528,7 @@ const Dashboard = () => {
       <PageHeader title="Dashboard" subtitle={`Welcome back · ${formatDateDDMMYYYY()}`} />
 
       {/* KPI Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4 mb-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-3.5 mb-6">
         {kpiData.map((k, i) => (
           <KPI
             key={k.title}
@@ -1122,6 +1088,222 @@ const Dashboard = () => {
               </div>
               <div className="font-black text-base text-green-700">
                 <Masked placeholder="₹•••••">{formatINR(filteredTotal)}</Masked>
+              </div>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* ── Expenses Management & Quick Entry Modal ── */}
+      <Dialog open={expenseModalOpen} onOpenChange={setExpenseModalOpen}>
+        <DialogContent className="max-w-4xl max-h-[90vh] overflow-hidden flex flex-col p-0 border border-border shadow-xl">
+          <DialogHeader className="p-6 pb-4 border-b border-border bg-muted/20">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <DialogTitle className="text-xl font-bold flex items-center gap-2 text-foreground">
+                  <Receipt className="h-5 w-5 text-red-600" />
+                  Expenses Manager & Quick Entry
+                </DialogTitle>
+                <DialogDescription className="text-xs text-muted-foreground mt-1">
+                  Log business expenses or review and manage operational and project expenditure.
+                </DialogDescription>
+              </div>
+              <div className="sm:text-right bg-background p-3 rounded-lg border border-border shadow-sm">
+                <div className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider">Total Expenses</div>
+                <div className="text-2xl font-black text-red-600">
+                  <Masked placeholder="₹•••••">{formatINR(totalExpenses)}</Masked>
+                </div>
+              </div>
+            </div>
+          </DialogHeader>
+
+          <div className="p-4 sm:p-6 space-y-6 flex-1 overflow-y-auto">
+            {/* Quick Add Expense Card */}
+            <div className="bg-muted/30 border border-border/80 rounded-xl p-4 shadow-xs">
+              <div className="flex items-center gap-2 mb-3 font-semibold text-sm text-foreground">
+                <Plus className="h-4 w-4 text-primary" />
+                <span>Log New Expense</span>
+              </div>
+              <form onSubmit={handleCreateExpense} className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                  <div className="sm:col-span-5 space-y-1">
+                    <Label className="text-xs font-semibold">Expense Title *</Label>
+                    <Input
+                      placeholder="e.g. Office Rent, Petrol, Adobe Creative Cloud"
+                      className="h-9 text-xs"
+                      value={newExpenseForm.title}
+                      onChange={(e) => setNewExpenseForm({ ...newExpenseForm, title: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="sm:col-span-3 space-y-1">
+                    <Label className="text-xs font-semibold">Amount (₹) *</Label>
+                    <Input
+                      type="number"
+                      placeholder="0.00"
+                      className="h-9 text-xs"
+                      value={newExpenseForm.amount}
+                      onChange={(e) => setNewExpenseForm({ ...newExpenseForm, amount: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="sm:col-span-4 space-y-1">
+                    <Label className="text-xs font-semibold">Category</Label>
+                    <select
+                      className="w-full h-9 px-3 text-xs rounded-md border border-input bg-background font-medium focus:outline-none focus:ring-1 focus:ring-primary"
+                      value={newExpenseForm.category}
+                      onChange={(e) => setNewExpenseForm({ ...newExpenseForm, category: e.target.value })}
+                    >
+                      <option value="Salary">Salary</option>
+                      <option value="Rent">Rent</option>
+                      <option value="Software">Software & Tools</option>
+                      <option value="Marketing">Marketing & Ads</option>
+                      <option value="Hardware">Hardware & Equipment</option>
+                      <option value="Travel">Travel & Fuel</option>
+                      <option value="Food">Food & Refreshments</option>
+                      <option value="Office">Office Supplies</option>
+                      <option value="Other">Other</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                  <div className="sm:col-span-4 space-y-1">
+                    <Label className="text-xs font-semibold">Date</Label>
+                    <Input
+                      type="date"
+                      className="h-9 text-xs"
+                      value={newExpenseForm.date}
+                      onChange={(e) => setNewExpenseForm({ ...newExpenseForm, date: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="sm:col-span-6 space-y-1">
+                    <Label className="text-xs font-semibold">Description / Notes (Optional)</Label>
+                    <Input
+                      placeholder="e.g. Paid via UPI for team lunch / fuel"
+                      className="h-9 text-xs"
+                      value={newExpenseForm.description}
+                      onChange={(e) => setNewExpenseForm({ ...newExpenseForm, description: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2 flex items-end">
+                    <Button
+                      type="submit"
+                      disabled={expenseSaving}
+                      className="w-full h-9 text-xs font-semibold bg-red-600 hover:bg-red-700 text-white gap-1"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      {expenseSaving ? "Logging..." : "Log Expense"}
+                    </Button>
+                  </div>
+                </div>
+              </form>
+            </div>
+
+            {/* Filter & Search Bar */}
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-muted/40 p-3 rounded-lg border border-border">
+              <div className="relative w-full sm:w-80">
+                <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+                <Input
+                  placeholder="Search expenses by title or note..."
+                  className="pl-9 h-9 text-xs bg-background"
+                  value={expenseSearch}
+                  onChange={(e) => setExpenseSearch(e.target.value)}
+                />
+              </div>
+
+              <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+                <span className="text-xs text-muted-foreground font-medium whitespace-nowrap">Category:</span>
+                <select
+                  className="h-9 px-3 text-xs rounded-md border border-input bg-background font-medium focus:outline-none focus:ring-1 focus:ring-primary"
+                  value={expenseCatFilter}
+                  onChange={(e) => setExpenseCatFilter(e.target.value)}
+                >
+                  <option value="all">All Categories</option>
+                  <option value="Salary">Salary</option>
+                  <option value="Rent">Rent</option>
+                  <option value="Software">Software</option>
+                  <option value="Marketing">Marketing</option>
+                  <option value="Hardware">Hardware</option>
+                  <option value="Travel">Travel</option>
+                  <option value="Food">Food</option>
+                  <option value="Office">Office</option>
+                  <option value="Other">Other</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Expenses Table */}
+            <div className="rounded-lg border border-border overflow-hidden shadow-sm">
+              <Table>
+                <TableHeader className="bg-muted/60">
+                  <TableRow>
+                    <TableHead className="text-xs font-bold text-foreground">Date</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground">Expense Title</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground">Category</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground">Description / Note</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground text-right">Amount</TableHead>
+                    <TableHead className="text-xs font-bold text-foreground text-center w-16">Action</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filteredExpenses.length > 0 ? (
+                    filteredExpenses.map((exp: any) => (
+                      <TableRow key={exp.id} className="hover:bg-muted/30 text-xs">
+                        <TableCell className="font-mono text-muted-foreground whitespace-nowrap font-medium">
+                          {exp.date ? formatDateDDMMYYYY(new Date(exp.date)) : "—"}
+                        </TableCell>
+                        <TableCell className="font-bold text-foreground">
+                          {exp.title}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="outline" className="text-[10px] font-semibold tracking-wider bg-background">
+                            {exp.category || "Other"}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-muted-foreground max-w-[220px] truncate" title={exp.description || ""}>
+                          {exp.description || "—"}
+                        </TableCell>
+                        <TableCell className="text-right font-extrabold text-red-600 text-sm">
+                          <Masked placeholder="₹•••••">-{formatINR(Number(exp.amount || 0))}</Masked>
+                        </TableCell>
+                        <TableCell className="text-center">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7 text-destructive hover:text-destructive hover:bg-destructive/10"
+                            title="Delete this expense record"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteExpense(exp.id, exp.title, Number(exp.amount));
+                            }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  ) : (
+                    <TableRow>
+                      <TableCell colSpan={6} className="text-center py-12 text-muted-foreground text-xs">
+                        No expense records found. Use the form above to record your first expense.
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+
+            {/* Expenses Summary Banner */}
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-2 p-3.5 bg-red-50 text-red-950 rounded-lg border border-red-200 text-xs shadow-xs">
+              <div className="flex items-center gap-2 font-medium">
+                <CheckCircle2 className="h-4.5 w-4.5 text-red-600 shrink-0" />
+                <span>Showing <strong>{filteredExpenses.length}</strong> expense record(s) summing up to:</span>
+              </div>
+              <div className="font-black text-base text-red-700">
+                <Masked placeholder="₹•••••">{formatINR(filteredExpensesTotal)}</Masked>
               </div>
             </div>
           </div>

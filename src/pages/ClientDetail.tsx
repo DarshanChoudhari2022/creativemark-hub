@@ -19,6 +19,7 @@ import { formatINR, formatDateDDMMYYYY, waLink, smsLink } from "@/lib/format";
 import { WHATSAPP_TEMPLATES } from "@/data/whatsappTemplates";
 import { generateReceiptPDF } from "@/lib/pdf";
 import { toast } from "sonner";
+import { getBillPaidAmount, getBillBalance } from "@/lib/payments";
 
 const PLATFORM_ICONS: Record<string, React.ElementType> = {
   Instagram,
@@ -94,7 +95,7 @@ const ClientDetail = () => {
     const computedBilled = invoices.reduce((s: number, b: any) => s + (b.grand_total || b.total_amount || 0), 0);
     const allBilled = billsArr.reduce((s: number, b: any) => s + (b.grand_total || b.total_amount || 0), 0);
     const paidTotalFromHistory = (paymentsRes || []).reduce((s: number, p: any) => s + (p.amount || 0), 0);
-    const paidTotalFromBills = invoices.reduce((s: number, b: any) => s + (b.status === "Paid" ? (b.grand_total || b.total_amount || 0) : (b.amount_paid || 0)), 0);
+    const paidTotalFromBills = invoices.reduce((s: number, b: any) => s + getBillPaidAmount(b), 0);
     const paidTotal = Math.max(paidTotalFromHistory, paidTotalFromBills);
     const finalBilled = computedBilled > 0 ? computedBilled : (allBilled > 0 ? allBilled : (clientData.total_billed || 0));
     const calculatedOutstanding = Math.max(0, finalBilled - paidTotal);
@@ -512,7 +513,7 @@ const ClientDetail = () => {
   const totalReceived = useMemo(() => {
     if (!client) return 0;
     const historyPaid = uniquePaymentHistory.reduce((s: number, p: any) => s + (p.amount || 0), 0);
-    const billsPaid = clientInvoices.reduce((s: number, b: any) => s + (b.amount_paid || 0), 0);
+    const billsPaid = clientInvoices.reduce((s: number, b: any) => s + getBillPaidAmount(b), 0);
     return Math.max(historyPaid, billsPaid);
   }, [client, clientInvoices, uniquePaymentHistory]);
 
@@ -1027,8 +1028,8 @@ const ClientDetail = () => {
                 <TableBody>
                   {clientInvoices.length > 0 ? clientInvoices.map((bill: any) => {
                     const billTotal = bill.grand_total || bill.total_amount || 0;
-                    const billPaid = bill.status === "Paid" ? billTotal : (bill.amount_paid || 0);
-                    const billPending = bill.status === "Paid" ? 0 : Math.max(0, billTotal - billPaid);
+                    const billPaid = getBillPaidAmount(bill);
+                    const billPending = getBillBalance(bill);
                     return (
                       <TableRow key={bill.id}>
                         <TableCell className="font-mono font-semibold text-sm">{bill.quote_number || bill.quotation_number || "—"}</TableCell>
