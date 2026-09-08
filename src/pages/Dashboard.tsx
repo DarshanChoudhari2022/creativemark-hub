@@ -12,7 +12,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/lib/supabase";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableFooter } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -134,10 +134,6 @@ const Dashboard = () => {
     expenses.reduce((s, e) => s + (Number(e.amount) || 0), 0), 
   [expenses]);
 
-  const totalDistributed = useMemo(() =>
-    salaryPayments.reduce((s, p) => s + (Number(p.amount_paid) || 0), 0),
-  [salaryPayments]);
-
   // Per-employee Total Earned map (from work_logs)
   const totalEarnedByEmployee = useMemo(() => {
     const map: Record<string, number> = {};
@@ -148,9 +144,20 @@ const Dashboard = () => {
     return map;
   }, [employees]);
 
+  // Total calculated money earned by all employees
   const totalEarnedAll = useMemo(() =>
     Object.values(totalEarnedByEmployee).reduce((s, v) => s + v, 0),
   [totalEarnedByEmployee]);
+
+  // Distributed = Total money earned / distributed to employees (or salary disbursements if recorded)
+  const totalDistributed = useMemo(() => {
+    const salaryPaid = salaryPayments.reduce((s, p) => s + (Number(p.amount_paid) || 0), 0);
+    return totalEarnedAll > 0 ? totalEarnedAll : salaryPaid;
+  }, [totalEarnedAll, salaryPayments]);
+
+  const totalSalaryPaid = useMemo(() =>
+    salaryPayments.reduce((s, p) => s + (Number(p.amount_paid) || 0), 0),
+  [salaryPayments]);
 
   // Per-employee disbursement and earnings breakdown for modal
   const distByEmployee = useMemo(() => {
@@ -1621,6 +1628,30 @@ const Dashboard = () => {
                       </TableRow>
                     )}
                   </TableBody>
+
+                  {/* Prominent Sticky Table Footer with Calculated Totals */}
+                  <TableFooter className="bg-emerald-50/80 border-t-2 border-emerald-500 font-bold sticky bottom-0 z-10 shadow-xs">
+                    <TableRow className="text-xs">
+                      <TableCell colSpan={3} className="font-extrabold text-foreground">
+                        Calculated Total ({filteredDistEmployees.length} Employees)
+                      </TableCell>
+                      <TableCell className="text-center font-mono font-bold text-foreground">
+                        {filteredDistEmployees.reduce((s, e) => s + e.workLogsCount, 0)} logs
+                      </TableCell>
+                      <TableCell className="text-right font-black text-emerald-700 text-sm">
+                        <Masked placeholder="₹•••••">{formatINR(filteredDistEmployees.reduce((s, e) => s + e.totalEarned, 0))}</Masked>
+                      </TableCell>
+                      <TableCell className="text-right font-semibold text-orange-700 text-sm">
+                        <Masked placeholder="₹•••••">{formatINR(filteredDistEmployees.reduce((s, e) => s + e.totalPaid, 0))}</Masked>
+                      </TableCell>
+                      <TableCell className="text-right font-black text-amber-700 text-sm">
+                        <Masked placeholder="₹•••••">{formatINR(filteredDistEmployees.reduce((s, e) => s + (e.totalEarned - e.totalPaid), 0))}</Masked>
+                      </TableCell>
+                      <TableCell className="text-right text-muted-foreground text-[11px]">
+                        Calculated Sum
+                      </TableCell>
+                    </TableRow>
+                  </TableFooter>
                 </Table>
               </div>
             ) : (
@@ -1696,32 +1727,32 @@ const Dashboard = () => {
                 </Table>
               </div>
             )}
+          </div>
 
-            {/* Footer */}
-            <div className="flex flex-col sm:flex-row items-center justify-between gap-2 p-3.5 bg-emerald-50 text-emerald-950 rounded-lg border border-emerald-200 text-xs shadow-xs">
-              <div className="flex items-center gap-2 font-medium">
-                <CheckCircle2 className="h-4.5 w-4.5 text-emerald-600 shrink-0" />
-                <span>
-                  {distTab === "earnings" ? (
-                    <>Showing <strong>{filteredDistEmployees.length}</strong> employee(s)</>
-                  ) : (
-                    <>Showing <strong>{filteredDistPayments.length}</strong> disbursement(s)</>
-                  )}
-                </span>
-              </div>
-              <div className="flex items-center gap-4">
-                <div className="text-right">
-                  <div className="text-[10px] uppercase font-bold tracking-wider text-emerald-800">Total Earned</div>
-                  <div className="font-black text-base text-emerald-700">
-                    <Masked placeholder="₹•••••">{formatINR(totalEarnedAll)}</Masked>
-                  </div>
+          {/* DOCKED FOOTER - ALWAYS VISIBLE AT BOTTOM OF MODAL */}
+          <div className="p-3.5 bg-emerald-50 text-emerald-950 border-t border-emerald-200 text-xs shadow-xs flex flex-col sm:flex-row items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 font-medium">
+              <CheckCircle2 className="h-4.5 w-4.5 text-emerald-600 shrink-0" />
+              <span>
+                {distTab === "earnings" ? (
+                  <>Showing <strong>{filteredDistEmployees.length}</strong> employee(s)</>
+                ) : (
+                  <>Showing <strong>{filteredDistPayments.length}</strong> disbursement(s)</>
+                )}
+              </span>
+            </div>
+            <div className="flex items-center gap-4">
+              <div className="text-right">
+                <div className="text-[10px] uppercase font-bold tracking-wider text-emerald-800">Calculated Total Earned</div>
+                <div className="font-black text-base text-emerald-700">
+                  <Masked placeholder="₹•••••">{formatINR(totalEarnedAll)}</Masked>
                 </div>
-                <div className="w-px h-8 bg-emerald-300" />
-                <div className="text-right">
-                  <div className="text-[10px] uppercase font-bold tracking-wider text-orange-700">Total Distributed</div>
-                  <div className="font-black text-base text-orange-700">
-                    <Masked placeholder="₹•••••">{formatINR(totalDistributed)}</Masked>
-                  </div>
+              </div>
+              <div className="w-px h-8 bg-emerald-300" />
+              <div className="text-right">
+                <div className="text-[10px] uppercase font-bold tracking-wider text-orange-700">Total Distributed</div>
+                <div className="font-black text-base text-orange-700">
+                  <Masked placeholder="₹•••••">{formatINR(totalDistributed)}</Masked>
                 </div>
               </div>
             </div>

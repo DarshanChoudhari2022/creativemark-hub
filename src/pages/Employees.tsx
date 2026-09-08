@@ -87,6 +87,13 @@ const Employees = () => {
       (e.displayRole || e.role).toLowerCase().includes(search.toLowerCase())
     ), [employees, search]);
 
+  const totalEarnedAllEmployees = useMemo(() => {
+    return employees.reduce((sum, emp) => {
+      const earned = (emp.work_logs || []).reduce((s: number, l: any) => s + (Number(l.amount) || 0), 0);
+      return sum + earned;
+    }, 0);
+  }, [employees]);
+
   const addEmployee = async () => {
     if (!form.name) { toast.error("Employee name is required"); return; }
     if (form.role === "Others" && !form.customRole.trim()) { toast.error("Please specify the custom role"); return; }
@@ -451,7 +458,7 @@ const Employees = () => {
       />
 
       {/* Summary Pills */}
-      <div className="flex flex-wrap gap-3 mb-5">
+      <div className="flex flex-wrap items-center gap-3 mb-5">
         <div className="flex items-center gap-2 bg-green-50 text-green-700 px-3 py-1.5 rounded-full text-xs font-semibold">
           <span className="h-2 w-2 bg-green-500 rounded-full" /> Active: {employees.filter(e => e.status === "Active").length}
         </div>
@@ -460,6 +467,10 @@ const Employees = () => {
         </div>
         <div className="flex items-center gap-2 bg-blue-50 text-blue-700 px-3 py-1.5 rounded-full text-xs font-semibold">
           <Briefcase className="h-3 w-3" /> On Field Today: {employees.filter(e => e.onFieldToday).length}
+        </div>
+        <div className="flex items-center gap-2 bg-emerald-50 text-emerald-800 border border-emerald-200 px-3.5 py-1.5 rounded-full text-xs font-bold shadow-xs">
+          <span className="text-[10px] uppercase tracking-wider text-emerald-600 font-semibold">Total Money Earned:</span>
+          <Masked placeholder="₹•••••">{formatINR(totalEarnedAllEmployees)}</Masked>
         </div>
       </div>
 
