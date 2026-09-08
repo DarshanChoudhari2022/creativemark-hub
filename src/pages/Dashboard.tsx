@@ -66,6 +66,7 @@ const Dashboard = () => {
 
   // Distributed (salary) modal
   const [distributedModalOpen, setDistributedModalOpen] = useState(false);
+  const [distTab, setDistTab] = useState<"earnings" | "disbursements">("earnings");
   const [distSearch, setDistSearch] = useState("");
   const [distEmpFilter, setDistEmpFilter] = useState("all");
   const [receivedSearch, setReceivedSearch] = useState("");
@@ -151,19 +152,63 @@ const Dashboard = () => {
     Object.values(totalEarnedByEmployee).reduce((s, v) => s + v, 0),
   [totalEarnedByEmployee]);
 
-  // Per-employee disbursement breakdown for modal
+  // Per-employee disbursement and earnings breakdown for modal
   const distByEmployee = useMemo(() => {
-    const map: Record<string, { id: string; name: string; role: string; total: number; totalEarned: number; payments: any[] }> = {};
+    const map: Record<string, { id: string; name: string; role: string; total: number; totalPaid: number; totalEarned: number; workLogsCount: number; status: string; payments: any[] }> = {};
+    
+    // 1. Initialize with ALL employees from the system
+    employees.forEach((e: any) => {
+      const earned = (e.work_logs || []).reduce((s: number, l: any) => s + (Number(l.amount) || 0), 0);
+      map[e.id] = {
+        id: e.id,
+        name: e.name || "Unknown",
+        role: e.role || "Team Member",
+        total: 0,
+        totalPaid: 0,
+        totalEarned: earned,
+        workLogsCount: (e.work_logs || []).length,
+        status: e.status || "Active",
+        payments: []
+      };
+    });
+
+    // 2. Add recorded salary payments
     salaryPayments.forEach((p: any) => {
       const empId = p.employee_id || "unknown";
       const empName = p.employees?.name || "Unknown";
       const empRole = p.employees?.role || "";
-      if (!map[empId]) map[empId] = { id: empId, name: empName, role: empRole, total: 0, totalEarned: totalEarnedByEmployee[empId] || 0, payments: [] };
-      map[empId].total += Number(p.amount_paid) || 0;
+      if (!map[empId]) {
+        map[empId] = {
+          id: empId,
+          name: empName,
+          role: empRole,
+          total: 0,
+          totalPaid: 0,
+          totalEarned: totalEarnedByEmployee[empId] || 0,
+          workLogsCount: 0,
+          status: "Active",
+          payments: []
+        };
+      }
+      const paid = Number(p.amount_paid) || 0;
+      map[empId].total += paid;
+      map[empId].totalPaid += paid;
       map[empId].payments.push(p);
     });
-    return Object.values(map).sort((a, b) => b.total - a.total);
-  }, [salaryPayments, totalEarnedByEmployee]);
+
+    // Sort by highest earners first so employees with money earned appear right at the top
+    return Object.values(map).sort((a, b) => b.totalEarned - a.totalEarned || b.total - a.total || a.name.localeCompare(b.name));
+  }, [employees, salaryPayments, totalEarnedByEmployee]);
+
+  // Filtered employees for the Employee Earnings tab
+  const filteredDistEmployees = useMemo(() => {
+    const q = distSearch.toLowerCase().trim();
+    return distByEmployee.filter(emp => {
+      const matchesSearch = !q || emp.name.toLowerCase().includes(q) || emp.role.toLowerCase().includes(q);
+      const matchesEmp = distEmpFilter === "all" || emp.id === distEmpFilter;
+      return matchesSearch && matchesEmp;
+    });
+  }, [distByEmployee, distSearch, distEmpFilter]);
 
   const filteredDistPayments = useMemo(() => {
     const q = distSearch.toLowerCase().trim();
@@ -571,7 +616,13 @@ const Dashboard = () => {
     { title: "Amount Received", value: maskAmount(formatINRCompact(totalReceived)), hint: "Click for breakdown →", accent: false, onClick: () => setReceivedModalOpen(true) },
     { title: "Amount Pending", value: maskAmount(formatINRCompact(totalOutstanding)), accent: totalOutstanding > 0, onClick: () => navigate("/recovery") },
     { title: "Total Expenses", value: maskAmount(formatINRCompact(totalExpenses)), hint: "Click to log / view →", accent: false, onClick: () => setExpenseModalOpen(true) },
-    { title: "Distributed", value: maskAmount(formatINRCompact(totalDistributed)), accent: false, onClick: () => setDistributedModalOpen(true) },
+    { 
+      title: "Distributed", 
+      value: maskAmount(formatINRCompact(totalEarnedAll > 0 ? totalEarnedAll : totalDistributed)), 
+      hint: totalDistributed > 0 ? `Paid: ${formatINRCompact(totalDistributed)} · View all →` : "Employee earnings & payouts →", 
+      accent: false, 
+      onClick: () => setDistributedModalOpen(true) 
+    },
     { title: "Active Leads", value: String(activeLeads), accent: false, onClick: () => navigate("/leads") },
     { title: "Overdue Bills", value: String(overdueQuotations), accent: overdueQuotations > 0, onClick: () => navigate("/quotations") },
     { title: "Active Clients", value: String(activeClients), accent: false, onClick: () => navigate("/clients") },
@@ -1396,6 +1447,44 @@ const Dashboard = () => {
           </DialogHeader>
 
           <div className="p-4 sm:p-6 space-y-4 flex-1 overflow-y-auto">
+            {/* View switcher: Employee Earnings vs Disbursement History */}
+            <div className="flex items-center justify-between border-b border-border pb-2 gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 bg-muted/70 p-1 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setDistTab("earnings")}
+                  className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all flex items-center gap-1.5 ${
+                    distTab === "earnings"
+                      ? "bg-background text-emerald-700 shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <Users className="h-3.5 w-3.5 text-emerald-600" />
+                  Employee Earnings ({distByEmployee.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDistTab("disbursements")}
+                  className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all flex items-center gap-1.5 ${
+                    distTab === "disbursements"
+                      ? "bg-background text-orange-700 shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <Receipt className="h-3.5 w-3.5 text-orange-600" />
+                  Disbursement History ({salaryPayments.length})
+                </button>
+              </div>
+
+              <div className="text-xs text-muted-foreground">
+                {distTab === "earnings" ? (
+                  <span>Earnings calculated directly from employee work logs</span>
+                ) : (
+                  <span>Recorded payment transactions from salary ledger</span>
+                )}
+              </div>
+            </div>
+
             {/* Employee summary pills */}
             {distByEmployee.length > 0 && (
               <div className="flex flex-wrap gap-2">
@@ -1405,22 +1494,22 @@ const Dashboard = () => {
                     onClick={() => setDistEmpFilter(distEmpFilter === emp.id ? "all" : emp.id)}
                     className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-semibold border transition-all ${
                       distEmpFilter === emp.id
-                        ? "bg-orange-500 text-white border-orange-500"
-                        : "bg-background border-border hover:border-orange-400 hover:bg-orange-50"
+                        ? "bg-emerald-600 text-white border-emerald-600"
+                        : "bg-background border-border hover:border-emerald-400 hover:bg-emerald-50"
                     }`}
                   >
-                    <span className="h-4 w-4 rounded-full bg-orange-100 text-orange-600 flex items-center justify-center text-[9px] font-bold">
+                    <span className="h-4 w-4 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center text-[9px] font-bold">
                       {emp.name.charAt(0)}
                     </span>
                     {emp.name.split(" ")[0]}
                     <span className="opacity-70">·</span>
-                    <Masked placeholder="₹•••">{formatINRCompact(emp.total)}</Masked>
+                    <Masked placeholder="₹•••">{formatINRCompact(emp.totalEarned > 0 ? emp.totalEarned : emp.totalPaid)}</Masked>
                   </button>
                 ))}
                 {distEmpFilter !== "all" && (
                   <button
                     onClick={() => setDistEmpFilter("all")}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[11px] font-semibold border border-dashed border-orange-400 text-orange-600 hover:bg-orange-50"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[11px] font-semibold border border-dashed border-emerald-500 text-emerald-700 hover:bg-emerald-50"
                   >
                     Clear filter ×
                   </button>
@@ -1428,12 +1517,12 @@ const Dashboard = () => {
               </div>
             )}
 
-            {/* Search */}
+            {/* Search and Filters */}
             <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-muted/40 p-3 rounded-lg border border-border">
               <div className="relative w-full sm:w-80">
                 <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
                 <Input
-                  placeholder="Search employee, month, reference..."
+                  placeholder="Search employee, role, reference..."
                   className="pl-9 h-9 text-xs bg-background"
                   value={distSearch}
                   onChange={(e) => setDistSearch(e.target.value)}
@@ -1442,98 +1531,196 @@ const Dashboard = () => {
               <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
                 <span className="text-xs text-muted-foreground font-medium whitespace-nowrap">Employee:</span>
                 <select
-                  className="h-9 px-3 text-xs rounded-md border border-input bg-background font-medium focus:outline-none focus:ring-1 focus:ring-orange-500"
+                  className="h-9 px-3 text-xs rounded-md border border-input bg-background font-medium focus:outline-none focus:ring-1 focus:ring-emerald-500"
                   value={distEmpFilter}
                   onChange={(e) => setDistEmpFilter(e.target.value)}
                 >
-                  <option value="all">All Employees</option>
+                  <option value="all">All Employees ({distByEmployee.length})</option>
                   {distByEmployee.map(emp => (
-                    <option key={emp.id} value={emp.id}>{emp.name}</option>
+                    <option key={emp.id} value={emp.id}>
+                      {emp.name} ({formatINRCompact(emp.totalEarned)})
+                    </option>
                   ))}
                 </select>
               </div>
             </div>
 
-            {/* Payments Table */}
-            <div className="rounded-lg border border-border overflow-hidden shadow-sm">
-              <Table>
-                <TableHeader className="bg-muted/60">
-                  <TableRow>
-                    <TableHead className="text-xs font-bold text-foreground">Payment Date</TableHead>
-                    <TableHead className="text-xs font-bold text-foreground">Employee</TableHead>
-                    <TableHead className="text-xs font-bold text-foreground">Role</TableHead>
-                    <TableHead className="text-xs font-bold text-foreground">Month / Period</TableHead>
-                    <TableHead className="text-xs font-bold text-foreground">Method</TableHead>
-                    <TableHead className="text-xs font-bold text-foreground">Reference</TableHead>
-                    <TableHead className="text-xs font-bold text-foreground text-right">Total Earned</TableHead>
-                    <TableHead className="text-xs font-bold text-foreground text-right">Amount Paid</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {filteredDistPayments.length > 0 ? (
-                    filteredDistPayments.map((p: any) => (
-                      <TableRow key={p.id} className="hover:bg-muted/30 text-xs">
-                        <TableCell className="font-mono text-muted-foreground whitespace-nowrap font-medium">
-                          {p.payment_date ? formatDateDDMMYYYY(new Date(p.payment_date)) : "—"}
-                        </TableCell>
-                        <TableCell className="font-bold text-foreground">
-                          <Masked>{p.employees?.name || "Unknown"}</Masked>
-                        </TableCell>
-                        <TableCell className="text-muted-foreground text-[11px]">
-                          {p.employees?.role || "—"}
-                        </TableCell>
-                        <TableCell>
-                          <Badge variant="outline" className="text-[10px] font-semibold bg-background">
-                            {p.month_label || `Month ${p.month || "—"}`}
-                          </Badge>
-                        </TableCell>
-                        <TableCell>
-                          <Badge variant="outline" className="text-[10px] font-semibold uppercase tracking-wider bg-background">
-                            {p.payment_method || "Cash"}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-muted-foreground max-w-[160px] truncate font-mono text-[11px]" title={p.reference || ""}>
-                          {p.reference || "—"}
-                        </TableCell>
-                        <TableCell className="text-right font-semibold text-emerald-600 text-sm">
-                          <Masked placeholder="₹•••••">{formatINR(totalEarnedByEmployee[p.employee_id] || 0)}</Masked>
-                        </TableCell>
-                        <TableCell className="text-right font-extrabold text-orange-600 text-sm">
-                          <Masked placeholder="₹•••••">-{formatINR(Number(p.amount_paid || 0))}</Masked>
+            {/* Tab 1: Employee Earnings Table */}
+            {distTab === "earnings" ? (
+              <div className="rounded-lg border border-border overflow-hidden shadow-sm">
+                <Table>
+                  <TableHeader className="bg-muted/60">
+                    <TableRow>
+                      <TableHead className="text-xs font-bold text-foreground">Employee</TableHead>
+                      <TableHead className="text-xs font-bold text-foreground">Role</TableHead>
+                      <TableHead className="text-xs font-bold text-foreground">Status</TableHead>
+                      <TableHead className="text-xs font-bold text-foreground text-center">Work Logs</TableHead>
+                      <TableHead className="text-xs font-bold text-foreground text-right">Total Earned</TableHead>
+                      <TableHead className="text-xs font-bold text-foreground text-right">Paid / Distributed</TableHead>
+                      <TableHead className="text-xs font-bold text-foreground text-right">Balance</TableHead>
+                      <TableHead className="text-xs font-bold text-foreground text-right">Action</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filteredDistEmployees.length > 0 ? (
+                      filteredDistEmployees.map(emp => {
+                        const balance = emp.totalEarned - emp.totalPaid;
+                        return (
+                          <TableRow key={emp.id} className="hover:bg-muted/30 text-xs">
+                            <TableCell className="font-bold text-foreground">
+                              <div className="flex items-center gap-2">
+                                <div className="h-7 w-7 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold text-xs shrink-0">
+                                  {emp.name.charAt(0)}
+                                </div>
+                                <Masked>{emp.name}</Masked>
+                              </div>
+                            </TableCell>
+                            <TableCell className="text-muted-foreground text-[11px]">
+                              {emp.role}
+                            </TableCell>
+                            <TableCell>
+                              <Badge
+                                variant={emp.status === "Active" ? "outline" : "secondary"}
+                                className={`text-[10px] font-semibold ${
+                                  emp.status === "Active" ? "border-emerald-300 text-emerald-700 bg-emerald-50" : ""
+                                }`}
+                              >
+                                {emp.status}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="text-center font-mono text-muted-foreground">
+                              {emp.workLogsCount}
+                            </TableCell>
+                            <TableCell className="text-right font-black text-emerald-600 text-sm">
+                              <Masked placeholder="₹•••••">{formatINR(emp.totalEarned)}</Masked>
+                            </TableCell>
+                            <TableCell className="text-right font-semibold text-orange-600 text-sm">
+                              <Masked placeholder="₹•••••">{formatINR(emp.totalPaid)}</Masked>
+                            </TableCell>
+                            <TableCell className={`text-right font-extrabold text-sm ${balance > 0 ? "text-amber-600" : "text-muted-foreground"}`}>
+                              <Masked placeholder="₹•••••">{formatINR(balance)}</Masked>
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 text-[11px] px-2.5 font-medium hover:border-emerald-500 hover:text-emerald-700"
+                                onClick={() => navigate("/employees")}
+                              >
+                                View in Employees →
+                              </Button>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })
+                    ) : (
+                      <TableRow>
+                        <TableCell colSpan={8} className="text-center py-12 text-muted-foreground text-xs">
+                          No employees found matching your search or filter.
                         </TableCell>
                       </TableRow>
-                    ))
-                  ) : (
+                    )}
+                  </TableBody>
+                </Table>
+              </div>
+            ) : (
+              /* Tab 2: Payments Table */
+              <div className="rounded-lg border border-border overflow-hidden shadow-sm">
+                <Table>
+                  <TableHeader className="bg-muted/60">
                     <TableRow>
-                      <TableCell colSpan={8} className="text-center py-12 text-muted-foreground text-xs">
-                        {salaryPayments.length === 0
-                          ? "No salary disbursements recorded yet. Pay employees from the Employees page."
-                          : "No records match your search or filter."}
-                      </TableCell>
+                      <TableHead className="text-xs font-bold text-foreground">Payment Date</TableHead>
+                      <TableHead className="text-xs font-bold text-foreground">Employee</TableHead>
+                      <TableHead className="text-xs font-bold text-foreground">Role</TableHead>
+                      <TableHead className="text-xs font-bold text-foreground">Month / Period</TableHead>
+                      <TableHead className="text-xs font-bold text-foreground">Method</TableHead>
+                      <TableHead className="text-xs font-bold text-foreground">Reference</TableHead>
+                      <TableHead className="text-xs font-bold text-foreground text-right">Total Earned</TableHead>
+                      <TableHead className="text-xs font-bold text-foreground text-right">Amount Paid</TableHead>
                     </TableRow>
-                  )}
-                </TableBody>
-              </Table>
-            </div>
+                  </TableHeader>
+                  <TableBody>
+                    {filteredDistPayments.length > 0 ? (
+                      filteredDistPayments.map((p: any) => (
+                        <TableRow key={p.id} className="hover:bg-muted/30 text-xs">
+                          <TableCell className="font-mono text-muted-foreground whitespace-nowrap font-medium">
+                            {p.payment_date ? formatDateDDMMYYYY(new Date(p.payment_date)) : "—"}
+                          </TableCell>
+                          <TableCell className="font-bold text-foreground">
+                            <Masked>{p.employees?.name || "Unknown"}</Masked>
+                          </TableCell>
+                          <TableCell className="text-muted-foreground text-[11px]">
+                            {p.employees?.role || "—"}
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant="outline" className="text-[10px] font-semibold bg-background">
+                              {p.month_label || `Month ${p.month || "—"}`}
+                            </Badge>
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant="outline" className="text-[10px] font-semibold uppercase tracking-wider bg-background">
+                              {p.payment_method || "Cash"}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-muted-foreground max-w-[160px] truncate font-mono text-[11px]" title={p.reference || ""}>
+                            {p.reference || "—"}
+                          </TableCell>
+                          <TableCell className="text-right font-semibold text-emerald-600 text-sm">
+                            <Masked placeholder="₹•••••">{formatINR(totalEarnedByEmployee[p.employee_id] || 0)}</Masked>
+                          </TableCell>
+                          <TableCell className="text-right font-extrabold text-orange-600 text-sm">
+                            <Masked placeholder="₹•••••">-{formatINR(Number(p.amount_paid || 0))}</Masked>
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    ) : (
+                      <TableRow>
+                        <TableCell colSpan={8} className="text-center py-12 text-muted-foreground text-xs">
+                          <div className="space-y-2">
+                            <p>{salaryPayments.length === 0
+                              ? "No salary disbursements recorded yet. Pay employees from the Employees page."
+                              : "No records match your search or filter."}</p>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-8 text-xs font-semibold text-orange-600 border-orange-200 hover:bg-orange-50"
+                              onClick={() => navigate("/employees")}
+                            >
+                              Go to Employees Page →
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
 
             {/* Footer */}
-            <div className="flex flex-col sm:flex-row items-center justify-between gap-2 p-3.5 bg-orange-50 text-orange-950 rounded-lg border border-orange-200 text-xs shadow-xs">
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-2 p-3.5 bg-emerald-50 text-emerald-950 rounded-lg border border-emerald-200 text-xs shadow-xs">
               <div className="flex items-center gap-2 font-medium">
-                <CheckCircle2 className="h-4.5 w-4.5 text-orange-600 shrink-0" />
-                <span>Showing <strong>{filteredDistPayments.length}</strong> disbursement(s)</span>
+                <CheckCircle2 className="h-4.5 w-4.5 text-emerald-600 shrink-0" />
+                <span>
+                  {distTab === "earnings" ? (
+                    <>Showing <strong>{filteredDistEmployees.length}</strong> employee(s)</>
+                  ) : (
+                    <>Showing <strong>{filteredDistPayments.length}</strong> disbursement(s)</>
+                  )}
+                </span>
               </div>
               <div className="flex items-center gap-4">
                 <div className="text-right">
-                  <div className="text-[10px] uppercase font-bold tracking-wider text-emerald-700">Total Earned</div>
+                  <div className="text-[10px] uppercase font-bold tracking-wider text-emerald-800">Total Earned</div>
                   <div className="font-black text-base text-emerald-700">
                     <Masked placeholder="₹•••••">{formatINR(totalEarnedAll)}</Masked>
                   </div>
                 </div>
-                <div className="w-px h-8 bg-orange-300" />
+                <div className="w-px h-8 bg-emerald-300" />
                 <div className="text-right">
                   <div className="text-[10px] uppercase font-bold tracking-wider text-orange-700">Total Distributed</div>
                   <div className="font-black text-base text-orange-700">
-                    <Masked placeholder="₹•••••">{formatINR(filteredDistTotal)}</Masked>
+                    <Masked placeholder="₹•••••">{formatINR(totalDistributed)}</Masked>
                   </div>
                 </div>
               </div>
