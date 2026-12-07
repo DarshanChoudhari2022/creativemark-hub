@@ -467,9 +467,17 @@ const ClientDetail = () => {
 
   const handleDeletePayment = async (): Promise<void> => {
     if (!deletePayTarget?.id) return;
-    const { error } = await supabase.from("payment_history").delete().eq("id", deletePayTarget.id);
+    const { data: deletedRows, error } = await supabase
+      .from("payment_history")
+      .delete()
+      .eq("id", deletePayTarget.id)
+      .select("id");
     if (error) {
       toast.error("Delete failed: " + error.message);
+      return;
+    }
+    if (!deletedRows || deletedRows.length === 0) {
+      toast.error("Delete failed: payment record could not be removed (permission denied or already deleted).");
       return;
     }
 

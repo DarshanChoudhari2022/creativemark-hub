@@ -17,7 +17,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { calculateUnifiedRevenue } from "@/lib/payments";
+import { calculateUnifiedRevenue, syncClientAndBillPayments } from "@/lib/payments";
 
 /* KPI card with accent strip */
 const KPI = ({ icon: Icon, label, value, hint, hintColor, accent, onClick }: {
@@ -565,63 +565,71 @@ const Dashboard = () => {
     if (!window.confirm(`Are you sure you want to delete payment of ${formatINR(tx.amount)} for ${tx.clientName}?`)) return;
 
     try {
+      let affectedClientId: string | null = tx.clientId || null;
+
       if (tx.paymentHistoryId) {
-        const { error: pErr } = await supabase.from("payment_history").delete().eq("id", tx.paymentHistoryId);
-        if (pErr) console.warn("Notice deleting payment_history:", pErr.message);
+        const { data: deletedRows, error: pErr } = await supabase
+          .from("payment_history")
+          .delete()
+          .eq("id", tx.paymentHistoryId)
+          .select("id");
+        if (pErr) {
+          throw new Error("Failed to delete payment record: " + pErr.message);
+        }
+        if (!deletedRows || deletedRows.length === 0) {
+          throw new Error("Payment record could not be deleted (permission denied or already removed).");
+        }
         setPayments(prev => prev.filter(p => p.id !== tx.paymentHistoryId));
       }
 
       if (tx.quotationId) {
         const targetQ = quotations.find(q => q.id === tx.quotationId);
         if (targetQ) {
+          affectedClientId = affectedClientId || targetQ.client_id || null;
           const currentPaid = Number(targetQ.amount_paid || 0);
-          const newPaid = Math.max(0, currentPaid - tx.amount);
+          const newPaid = Math.max(0, currentPaid - Number(tx.amount || 0));
           const billTotal = Number(targetQ.grand_total || targetQ.total_amount || 0);
-          const newStatus = newPaid >= billTotal ? "Paid" : (newPaid > 0 ? "Partial" : "Overdue");
+          const newStatus = billTotal > 0 && newPaid >= billTotal - 0.01 ? "Paid" : (newPaid > 0 ? "Partial" : "Overdue");
 
-          const { error: qErr } = await supabase.from("quotations").update({
+          const updatePayload: Record<string, any> = {
             amount_paid: newPaid,
             status: newStatus,
-          }).eq("id", tx.quotationId);
+          };
+          if (newPaid <= 0) {
+            updatePayload.received_by_id = null;
+            updatePayload.received_by_name = null;
+            updatePayload.received_at = null;
+          }
 
-          if (qErr) toast.error("Warning: " + qErr.message);
+          const { data: updatedQ, error: qErr } = await supabase
+            .from("quotations")
+            .update(updatePayload)
+            .eq("id", tx.quotationId)
+            .select("id");
+
+          if (qErr) {
+            throw new Error("Failed to update bill payment: " + qErr.message);
+          }
+          if (!updatedQ || updatedQ.length === 0) {
+            throw new Error("Bill could not be updated (permission denied or not found).");
+          }
 
           setQuotations(prev => prev.map(q => q.id === tx.quotationId ? {
             ...q,
-            amount_paid: newPaid,
-            status: newStatus
+            ...updatePayload,
           } : q));
+        }
+      }
 
-          if (targetQ.client_id) {
-            const { data: clientBills } = await supabase
-              .from("quotations")
-              .select("id, grand_total, total_amount, is_bill, type, quotation_number, quote_number, amount_paid")
-              .eq("client_id", targetQ.client_id);
-
-            const invoices = (clientBills || []).filter((b: any) => b.is_bill || b.type === "Bill" || (b.quotation_number || b.quote_number || "").startsWith("BL-"));
-            const totalBilled = invoices.reduce((s: number, b: any) => s + (b.grand_total || b.total_amount || 0), 0);
-            
-            const totalPaid = invoices.reduce((s: number, b: any) => {
-              if (b.id === tx.quotationId) return s + newPaid;
-              return s + (b.amount_paid || 0);
-            }, 0);
-
-            const outstanding = Math.max(0, totalBilled - totalPaid);
-            const pStatus = outstanding <= 0 ? "Paid" : "Overdue";
-
-            await supabase.from("clients").update({
-              total_billed: totalBilled,
-              outstanding,
-              payment_status: pStatus,
-            }).eq("id", targetQ.client_id);
-
-            setClients(prev => prev.map(c => c.id === targetQ.client_id ? {
-              ...c,
-              total_billed: totalBilled,
-              outstanding,
-              payment_status: pStatus
-            } : c));
-          }
+      if (affectedClientId) {
+        const synced = await syncClientAndBillPayments(affectedClientId);
+        if (synced) {
+          setClients(prev => prev.map(c => c.id === affectedClientId ? {
+            ...c,
+            total_billed: synced.totalBilled,
+            outstanding: synced.outstanding,
+            payment_status: synced.paymentStatus,
+          } : c));
         }
       }
 
